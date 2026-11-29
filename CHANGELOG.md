@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-11-29] Deliveries Order Total Display & Website `OUT_FOR_DELIVERY` Sync (Slice 29 / `BUG-021`)
+- **Order Totals in Deliveries Modal (`src/lib/db/types.ts`, `src/lib/sales.ts`, `src/lib/deliveries.ts`, `src/components/DeliveriesModal.tsx`):** Added `orderTotal`, `onlineOrderId`, and `onlineOrderCloudId` on `Delivery` rows created at checkout, resolved totals across new, legacy (`sale.total`), and online-order fallback paths (`resolveDeliveryOrderTotal`), and updated delivery cards to display **Order Total** prominently alongside `Incl. delivery Rs X` / `Free delivery` and live `Website · <status>` badges.
+- **Website `OUT_FOR_DELIVERY` & `COMPLETED` Propagation (`src/lib/deliveries.ts`, `src/lib/onlineOrders.ts`, `src/lib/syncMap.ts`, `src/lib/sync.ts`, `src/components/OnlineOrdersModal.tsx`, `src/App.tsx`):** Wired `Assign & Start` (`startDelivery`) and `Mark delivered` (`completeDelivery`) to advance linked `onlineOrders` rows and PATCH `/onlineOrders/{cloudId}` (`status`, `out_for_deliveryAt`/`completedAt`, `riderName`, `eta`) via outbox-backed `pushOrder()` so offline/transient failures queue safely in `sync.outbox` and flush on reconnect; kept `OnlineOrdersModal` and re-opened sales aligned.
+
 ## [2026-11-26] Brand Logo & Favicon Update (Slice 28)
 - **Tab Favicon, PWA Icons & Vector Assets (`index.html`, `public/manifest.json`, `public/sw.js`, `public/*.png`, `public/*.svg`):** Replaced the placeholder orange bird SVG with the official full-color Hungry Birds chef-rooster emblem across `favicon-32x32.png`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`, `logo.png`, `logo.svg`, and `favicon.svg`, and bumped service worker cache to `hb-pos-modern-v4.2`.
 - **POS UI Brand Placements (`src/App.tsx`, `src/components/LoginScreen.tsx`, `src/components/Sidebar.tsx`):** Updated the top header bar (`App.tsx`), sign-in card & Owner setup modal (`LoginScreen.tsx`), and navigation sidebar brand card (`Sidebar.tsx`) to display `/logo.png` cleanly centered with crisp transparent edges.

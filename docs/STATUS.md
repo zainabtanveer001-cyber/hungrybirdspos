@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 28 (Official Hungry Birds chef-rooster logo applied to tab favicon, PWA icons, and all POS UI placements)
+- **Current Phase:** Phase 3 Complete — Slice 29 (`BUG-021`: Deliveries modal order totals & `OUT_FOR_DELIVERY` / `COMPLETED` website sync)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-11-26
+- **Last Updated:** 2026-11-29
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -71,11 +71,15 @@
 - **Feature Slice 28 — Official Brand Logo & Tab Favicon Rollout:**
   - Converted uploaded chef-rooster logo into centered transparent PNGs (`logo.png`, `favicon-32x32.png`, `icon-192.png`, `icon-512.png`, white-backed `apple-touch-icon.png`) and replaced legacy `logo.svg`/`favicon.svg` placeholders; bumped `public/sw.js` cache to `hb-pos-modern-v4.2`.
   - Updated `index.html`, `public/manifest.json`, `App.tsx` header, `LoginScreen.tsx` (login card + Owner setup modal), and `Sidebar.tsx` brand card to use `/logo.png`.
+- **Slice 29 / `BUG-021` — Deliveries Order Total Display & Customer Website `OUT_FOR_DELIVERY` Sync:**
+  - **Order total persistence & resolution (`src/lib/db/types.ts`, `src/lib/sales.ts`, `src/lib/deliveries.ts`, `src/components/DeliveriesModal.tsx`):** Added `orderTotal`, `onlineOrderId`, and `onlineOrderCloudId` on `Delivery`, populated them in `recordSale()` for delivery orders, and added multi-source resolution (`findLinkedSale`, `findLinkedOnlineOrder`, `resolveDeliveryOrderTotal`) so both new and legacy/cross-device deliveries prominently display **Order Total** (`Rs X`) alongside `Incl. delivery Rs Y` / `Free delivery` and `Website · <status>` badges across `Pending`, `Active`, and `Completed` sections.
+  - **Website status propagation & reliable outbox sync (`src/lib/deliveries.ts`, `src/lib/onlineOrders.ts`, `src/lib/syncMap.ts`, `src/lib/sync.ts`, `src/components/OnlineOrdersModal.tsx`, `src/App.tsx`):** Clicking `Assign & Start` (`startDelivery`) and `Mark delivered` (`completeDelivery`) now resolve the linked `OnlineOrder` (including legacy `saleId`/`cloudId` links), backfill missing link/total fields, update local `onlineOrders` status (`OUT_FOR_DELIVERY` / `COMPLETED`), and push `status`, `out_for_deliveryAt`/`completedAt`, `riderName`, and `eta` via outbox-backed `pushOrder()` (`sync.outbox.upserts.onlineOrders`) so offline/transient errors retry on reconnect without being overwritten by stale polls. Also synced status transitions initiated from `OnlineOrdersModal` (`syncDeliveryFromOnlineOrder`) and preserved website order links when re-opening sales (`App.tsx`).
+  - Added 11 regression tests across `tests/deliveries.test.ts` (8), `tests/deliveriesModal.test.tsx` (1), `tests/syncMap.test.ts` (+1), and `tests/sync.test.ts` (+1).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **19 passed (19)** test files, **142 passed (142)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **21 passed (21)** test files, **153 passed (153)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 93 files).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 96 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
