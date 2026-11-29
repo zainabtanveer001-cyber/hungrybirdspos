@@ -1083,4 +1083,71 @@ describe('Firestore 429 quota protection & incremental/manifest sync efficiency'
     expect(sync.getSyncStatus().error).toContain('Firestore 400');
     expect(sync.getSyncStatus().error).toContain('__.*__');
   });
+
+  it('queues offline OUT_FOR_DELIVERY order updates in sync.outbox, shields them from stale polls, and flushes on reconnect', async () => {
+    const cloud = createMockCloud();
+    cloud.collections.onlineOrders.set('ORDER_77', {
+      name: 'projects/test-proj/databases/(default)/documents/onlineOrders/ORDER_77',
+      fields: encodeFields({
+        status: 'PREPARING',
+        orderType: 'DELIVERY',
+        total: 2450,
+        saleId: 77,
+        createdAt: '2026-11-29T10:00:00Z',
+        customer: { name: 'Ali', phone: '03001112233', address: 'Model Town' },
+        items: [{ id: 'm1', menuItemId: 'm1', name: 'Grilled Fish', price: 2450, qty: 1 }],
+      }),
+      updateTime: '2026-11-29T10:00:00Z',
+    });
+
+    let failPatchOnce = false;
+    const wrappedFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      if (failPatchOnce && (init?.method ?? 'GET').toUpperCase() === 'PATCH' && String(input).includes('/onlineOrders/ORDER_77')) {
+        return new Response(JSON.stringify({ error: { code: 503, message: 'Temporary outage' } }), { status: 503 });
+      }
+      return cloud.fetchMock(input, init);
+    });
+    vi.stubGlobal('fetch', wrappedFetch);
+
+    const sync = await loadSyncWithToken();
+    await sync.syncNow({ mode: 'full' });
+
+    const localOrder = [...activeStore.onlineOrders.values()].find((o) => o.cloudId === 'ORDER_77')!;
+    expect(localOrder.status).toBe('PREPARING');
+
+    // Device goes offline while delivery is started -> queues in outbox
+    vi.stubGlobal('navigator', { onLine: false });
+    const dispatchedAt = '2026-11-29T10:12:00.000Z';
+    const updatedOrder = {
+      ...localOrder,
+      status: 'OUT_FOR_DELIVERY' as const,
+      dispatchedAt,
+      riderName: 'Bilal',
+      eta: '20 mins',
+    };
+    activeStore.onlineOrders.set(localOrder.id, updatedOrder);
+    await sync.pushOrder(updatedOrder);
+
+    const outboxBefore = JSON.parse(activeStore.settings.get('sync.outbox')!.value);
+    expect(outboxBefore.upserts.onlineOrders).toEqual(['ORDER_77']);
+    expect(decodeValue(cloud.collections.onlineOrders.get('ORDER_77')!.fields.status)).toBe('PREPARING');
+
+    // Come online but first PATCH fails -> poll must NOT overwrite local OUT_FOR_DELIVERY with stale PREPARING
+    vi.stubGlobal('navigator', { onLine: true });
+    failPatchOnce = true;
+    await sync.syncNow({ mode: 'poll' });
+    expect(activeStore.onlineOrders.get(localOrder.id)?.status).toBe('OUT_FOR_DELIVERY');
+
+    // Next sync succeeds -> PATCH flushes OUT_FOR_DELIVERY, riderName & eta to Firestore and clears outbox
+    failPatchOnce = false;
+    await sync.syncNow({ mode: 'poll' });
+
+    const cloudFields = cloud.collections.onlineOrders.get('ORDER_77')!.fields;
+    expect(decodeValue(cloudFields.status)).toBe('OUT_FOR_DELIVERY');
+    expect(decodeValue(cloudFields.out_for_deliveryAt)).toBe(dispatchedAt);
+    expect(decodeValue(cloudFields.riderName)).toBe('Bilal');
+    expect(decodeValue(cloudFields.eta)).toBe('20 mins');
+    const outboxAfter = JSON.parse(activeStore.settings.get('sync.outbox')!.value);
+    expect(outboxAfter.upserts.onlineOrders).toEqual([]);
+  });
 });

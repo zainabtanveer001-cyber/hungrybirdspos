@@ -3,6 +3,15 @@ import { Phone, MapPin } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
+import { STATUS_LABEL } from '../lib/onlineOrders';
+import {
+  cancelDelivery,
+  completeDelivery,
+  findLinkedOnlineOrder,
+  findLinkedSale,
+  resolveDeliveryOrderTotal,
+  startDelivery,
+} from '../lib/deliveries';
 import { Modal } from './Modal';
 import type { Delivery, DeliveryStatus } from '../lib/db/types';
 
@@ -12,141 +21,246 @@ const COLUMNS: Array<{ status: DeliveryStatus; label: string }> = [
   { status: 'COMPLETED', label: 'Completed' },
 ];
 
-export function DeliveriesModal({ onClose, notify }: {
+export function DeliveriesModal({
+  username = 'Staff',
+  onClose,
+  notify,
+}: {
+  username?: string;
   onClose: () => void;
   notify: (message: string) => void;
 }) {
   const deliveries = useLive(() => db.deliveries.toArray(), []) ?? [];
+  const sales = useLive(() => db.sales.toArray(), []) ?? [];
+  const onlineOrders = useLive(() => db.onlineOrders.toArray(), []) ?? [];
   const [rider, setRider] = useState<Record<number, string>>({});
   const [etas, setEtas] = useState<Record<number, string>>({});
+  const [busyId, setBusyId] = useState<number | null>(null);
 
   async function start(delivery: Delivery) {
     const id = delivery.id!;
-    await db.transaction('rw', db.deliveries, db.sales, async () => {
-      await db.deliveries.update(id, {
-        status: 'ACTIVE',
-        assignedTo: rider[id]?.trim() || undefined,
-        eta: etas[id]?.trim() || null,
+    setBusyId(id);
+    try {
+      const { onlineOrderUpdated } = await startDelivery(delivery, {
+        rider: rider[id],
+        eta: etas[id],
+        username,
       });
-      if (delivery.saleId) await db.sales.update(delivery.saleId, { deliveryStatus: 'ACTIVE' });
-    });
-    notify(`Delivery #${id} started.`);
+      setRider((r) => {
+        const next = { ...r };
+        delete next[id];
+        return next;
+      });
+      setEtas((e) => {
+        const next = { ...e };
+        delete next[id];
+        return next;
+      });
+      notify(
+        onlineOrderUpdated
+          ? `Delivery #${id} started — customer website updated to Out for delivery.`
+          : `Delivery #${id} started.`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Could not start delivery #${id}.`);
+    } finally {
+      setBusyId(null);
+    }
   }
 
   async function complete(delivery: Delivery) {
-    await db.transaction('rw', db.deliveries, db.sales, async () => {
-      await db.deliveries.update(delivery.id!, { status: 'COMPLETED', completedAt: new Date().toISOString() });
-      if (delivery.saleId) await db.sales.update(delivery.saleId, { deliveryStatus: 'DELIVERED' });
-    });
-    notify(`Delivery #${delivery.id} completed.`);
+    const id = delivery.id!;
+    setBusyId(id);
+    try {
+      const { onlineOrderUpdated } = await completeDelivery(delivery, username);
+      notify(
+        onlineOrderUpdated
+          ? `Delivery #${id} completed — customer website updated to Completed.`
+          : `Delivery #${id} completed.`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Could not complete delivery #${id}.`);
+    } finally {
+      setBusyId(null);
+    }
   }
 
   async function cancel(delivery: Delivery) {
-    await db.transaction('rw', db.deliveries, db.sales, async () => {
-      if (delivery.saleId) await db.sales.update(delivery.saleId, { deliveryStatus: 'CANCELLED' });
-      await db.deliveries.delete(delivery.id!);
-    });
-    notify(`Delivery #${delivery.id} cancelled.`);
+    const id = delivery.id!;
+    setBusyId(id);
+    try {
+      await cancelDelivery(delivery);
+      notify(`Delivery #${id} cancelled.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Could not cancel delivery #${id}.`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function remove(delivery: Delivery) {
+    const id = delivery.id!;
+    setBusyId(id);
+    try {
+      await db.deliveries.delete(id);
+    } finally {
+      setBusyId(null);
+    }
   }
 
   return (
     <Modal title="Delivery Management" onClose={onClose} wide>
       <div className="space-y-6">
         {COLUMNS.map(({ status, label }) => {
-          const rows = deliveries.filter((d) => d.status === status).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          const rows = deliveries
+            .filter((d) => d.status === status)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
           return (
             <section key={status}>
-              <h3 className="text-xs font-black uppercase tracking-widest text-gray-600 mb-2">
-                {label} <span className="font-normal text-gray-400">({rows.length})</span>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#273238] mb-2">
+                {label} <span className="font-normal text-[#616f75] tabular-nums">({rows.length})</span>
               </h3>
               {rows.length === 0 ? (
-                <p className="text-gray-400 text-xs text-center py-4">No {label.toLowerCase()} deliveries.</p>
+                <p className="text-[#616f75] text-xs text-center py-4">No {label.toLowerCase()} deliveries.</p>
               ) : (
-                <div className="space-y-2">
-                  {rows.map((d) => (
-                    <article key={d.id} className="p-3 bg-white rounded-xl border border-gray-200 shadow-sm space-y-2">
-                      <div className="flex justify-between items-start gap-2">
-                        <div className="min-w-0">
-                          <p className="font-bold text-sm text-gray-800">
-                            {d.customerName || 'Customer'}
-                            {d.saleId && (
-                              <span className="ml-2 text-[10px] text-indigo-600 font-bold bg-indigo-50 px-1.5 py-0.5 rounded">
-                                #{d.saleId}
-                              </span>
+                <div className="space-y-2.5">
+                  {rows.map((d) => {
+                    const sale = findLinkedSale(d, sales);
+                    const onlineOrder = findLinkedOnlineOrder(d, onlineOrders, sale);
+                    const orderTotal = resolveDeliveryOrderTotal(d, sale, onlineOrder);
+                    const isWebsiteOrder = Boolean(onlineOrder || d.onlineOrderCloudId || sale?.onlineOrderId);
+                    const itemCount = sale?.items?.length || onlineOrder?.items?.length || 0;
+                    const riderLabel = d.assignedTo || d.riderName;
+                    const websiteStatusLabel = onlineOrder
+                      ? STATUS_LABEL[onlineOrder.status]
+                      : d.status === 'ACTIVE'
+                        ? 'Out for delivery'
+                        : d.status === 'COMPLETED'
+                          ? 'Completed'
+                          : 'Preparing';
+                    const isBusy = busyId === d.id;
+
+                    return (
+                      <article
+                        key={d.id}
+                        className="p-3.5 bg-white rounded-2xl border border-[#e0edff] shadow-sm space-y-2.5"
+                      >
+                        <div className="flex justify-between items-start gap-3">
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold text-sm text-[#000000] flex flex-wrap items-center gap-1.5">
+                              <span className="truncate">{d.customerName || 'Customer'}</span>
+                              {d.saleId !== undefined && (
+                                <span className="text-[11px] text-[#2941e0] font-semibold bg-[#eff6ff] border border-[#e0edff] px-2 py-0.5 rounded-[88px] tabular-nums">
+                                  #{d.saleId}
+                                </span>
+                              )}
+                              {isWebsiteOrder && (
+                                <span className="text-[11px] text-[#5b3ee0] font-semibold bg-[#eff6ff] border border-[#c5b9fa] px-2 py-0.5 rounded-[88px]">
+                                  Website · {websiteStatusLabel}
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-xs text-[#526066] flex items-center gap-1 tabular-nums">
+                              <Phone className="w-3 h-3 shrink-0" aria-hidden /> {d.customerPhone || '—'}
+                            </p>
+                            <p className="text-xs text-[#273238] flex items-start gap-1">
+                              <MapPin className="w-3 h-3 mt-0.5 shrink-0 text-[#526066]" aria-hidden />
+                              <span className="line-clamp-2">{d.customerAddress || '—'}</span>
+                            </p>
+                            {itemCount > 0 && (
+                              <p className="text-xs text-[#526066] tabular-nums">
+                                {itemCount} {itemCount === 1 ? 'item' : 'items'}
+                              </p>
                             )}
-                          </p>
-                          <p className="text-[11px] text-gray-500 flex items-center gap-1">
-                            <Phone className="w-3 h-3" aria-hidden /> {d.customerPhone || '—'}
-                          </p>
-                          <p className="text-[11px] text-gray-600 flex items-start gap-1 mt-0.5">
-                            <MapPin className="w-3 h-3 mt-0.5 shrink-0" aria-hidden />
-                            <span className="line-clamp-2">{d.customerAddress || '—'}</span>
-                          </p>
-                          {d.assignedTo && <p className="text-[11px] text-gray-500">Rider: {d.assignedTo}</p>}
-                          {d.eta && <p className="text-[11px] text-gray-500">ETA: {d.eta}</p>}
-                        </div>
-                        <div className="text-right shrink-0">
-                          <p className="text-xs font-bold text-indigo-700">
-                            {new Date(d.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </p>
-                          <p className="text-[10px] text-gray-500">{formatAmount(d.deliveryCharge)}</p>
-                        </div>
-                      </div>
-
-                      {status === 'PENDING' && (
-                        <div className="space-y-2 pt-1 border-t border-gray-100">
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              value={rider[d.id!] ?? ''}
-                              onChange={(e) => setRider((r) => ({ ...r, [d.id!]: e.target.value }))}
-                              placeholder="Rider name"
-                              aria-label="Rider name"
-                              className="p-2 text-xs ring-1 ring-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                            />
-                            <input
-                              value={etas[d.id!] ?? ''}
-                              onChange={(e) => setEtas((r) => ({ ...r, [d.id!]: e.target.value }))}
-                              placeholder="ETA (e.g. 20 mins)"
-                              aria-label="ETA"
-                              className="p-2 text-xs ring-1 ring-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                            />
+                            {riderLabel && <p className="text-xs text-[#526066]">Rider: {riderLabel}</p>}
+                            {d.eta && <p className="text-xs text-[#526066]">ETA: {d.eta}</p>}
                           </div>
-                          <div className="flex justify-end gap-2">
-                            <button type="button" onClick={() => start(d)} className="bg-emerald-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg hover:bg-emerald-700">
-                              Assign & Start
-                            </button>
-                            <button type="button" onClick={() => cancel(d)} className="bg-red-100 text-red-600 text-xs font-bold px-2 py-1.5 rounded-lg hover:bg-red-200">
-                              Cancel
-                            </button>
+
+                          <div className="text-right shrink-0 space-y-0.5">
+                            <p className="text-[11px] font-medium text-[#526066]">Order Total</p>
+                            <p className="font-display text-sm font-bold text-[#2941e0] tabular-nums">
+                              {orderTotal !== null ? formatAmount(orderTotal) : '—'}
+                            </p>
+                            <p className="text-[11px] text-[#526066] tabular-nums">
+                              {d.deliveryCharge > 0
+                                ? `Incl. delivery ${formatAmount(d.deliveryCharge)}`
+                                : 'Free delivery'}
+                            </p>
+                            <p className="text-[11px] text-[#616f75] tabular-nums">
+                              {new Date(d.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </p>
                           </div>
                         </div>
-                      )}
 
-                      {status === 'ACTIVE' && (
-                        <div className="flex justify-end gap-2 pt-1 border-t border-gray-100">
-                          <button
-                            type="button"
-                            onClick={() => complete(d)}
-                            className="bg-indigo-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg hover:bg-indigo-700"
-                          >
-                            Mark delivered
-                          </button>
-                        </div>
-                      )}
+                        {status === 'PENDING' && (
+                          <div className="space-y-2 pt-2 border-t border-[#e0edff]">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                value={rider[d.id!] ?? ''}
+                                onChange={(e) => setRider((r) => ({ ...r, [d.id!]: e.target.value }))}
+                                placeholder="Rider name"
+                                aria-label="Rider name"
+                                disabled={isBusy}
+                                className="px-3 h-9 text-xs border border-[#788991] rounded-[8px] bg-white text-[#000000] placeholder:text-[#616f75] focus:outline-none focus:ring-2 focus:ring-[#2941e0] disabled:opacity-50"
+                              />
+                              <input
+                                value={etas[d.id!] ?? ''}
+                                onChange={(e) => setEtas((prev) => ({ ...prev, [d.id!]: e.target.value }))}
+                                placeholder="ETA (e.g. 20 mins)"
+                                aria-label="ETA"
+                                disabled={isBusy}
+                                className="px-3 h-9 text-xs border border-[#788991] rounded-[8px] bg-white text-[#000000] placeholder:text-[#616f75] focus:outline-none focus:ring-2 focus:ring-[#2941e0] disabled:opacity-50"
+                              />
+                            </div>
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void start(d)}
+                                className="bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold px-3 min-h-9 rounded-[8px] disabled:opacity-50 transition"
+                              >
+                                Assign & Start
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void cancel(d)}
+                                className="bg-red-50 text-red-700 border border-red-300 hover:bg-red-100 text-xs font-semibold px-3 min-h-9 rounded-[8px] disabled:opacity-50 transition"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
-                      {status === 'COMPLETED' && (
-                        <div className="flex justify-end gap-2 pt-1 border-t border-gray-100">
-                          <button
-                            type="button"
-                            onClick={() => db.deliveries.delete(d.id!)}
-                            className="bg-red-50 text-red-600 text-xs font-bold px-2 py-1.5 rounded-lg hover:bg-red-100"
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      )}
-                    </article>
-                  ))}
+                        {status === 'ACTIVE' && (
+                          <div className="flex justify-end gap-2 pt-2 border-t border-[#e0edff]">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void complete(d)}
+                              className="bg-[#2941e0] hover:bg-[#1f35c4] text-white text-xs font-semibold px-3 min-h-9 rounded-[8px] disabled:opacity-50 transition"
+                            >
+                              Mark delivered
+                            </button>
+                          </div>
+                        )}
+
+                        {status === 'COMPLETED' && (
+                          <div className="flex justify-end gap-2 pt-2 border-t border-[#e0edff]">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void remove(d)}
+                              className="bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 text-xs font-semibold px-3 min-h-9 rounded-[8px] disabled:opacity-50 transition"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </section>

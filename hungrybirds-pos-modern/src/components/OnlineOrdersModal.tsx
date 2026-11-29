@@ -5,6 +5,7 @@ import { syncNow } from '../lib/sync';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { STATUS_LABEL, isActive, nextStatus, rejectOrder, resolveOrderToCart, setOrderStatus } from '../lib/onlineOrders';
+import { syncDeliveryFromOnlineOrder } from '../lib/deliveries';
 import { Modal } from './Modal';
 import type { CartItem, OnlineOrder, OnlineOrderStatus, OrderType } from '../lib/db/types';
 
@@ -61,6 +62,7 @@ export function OnlineOrdersModal({
     const next = nextStatus(order);
     if (!next) return;
     await setOrderStatus(order.id, next, username);
+    await syncDeliveryFromOnlineOrder(order, next);
     notify(`Order #${order.id}: ${STATUS_LABEL[next]}.`);
   }
 

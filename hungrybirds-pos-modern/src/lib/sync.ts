@@ -74,7 +74,7 @@ const MIRROR_COLLECTIONS = [
 ] as const;
 
 type MirrorCollection = (typeof MIRROR_COLLECTIONS)[number];
-type OutboxCollection = MirrorCollection | 'sales' | 'tableOrders';
+type OutboxCollection = MirrorCollection | 'sales' | 'tableOrders' | 'onlineOrders';
 
 export const SYNCED_SETTING_KEYS = new Set([
   'modifierGroupsLibrary',
@@ -119,6 +119,7 @@ const OUTBOX_COLLECTIONS: OutboxCollection[] = [
   ...MIRROR_COLLECTIONS,
   'sales',
   'tableOrders',
+  'onlineOrders',
 ];
 
 const ACTIVE_ONLINE_STATUS_SET = new Set<string>([
@@ -1257,6 +1258,17 @@ async function flushOutbox(): Promise<{ hadError: boolean; flushedTier2: boolean
     jobs.push(() => deleteSale(cloudId));
   }
 
+  for (const cloudId of box.upserts.onlineOrders ?? []) {
+    jobs.push(async () => {
+      const row = await db.onlineOrders.where('cloudId').equals(cloudId).first();
+      if (row) {
+        await pushOrder(row);
+      } else {
+        await clearOutbox('onlineOrders', cloudId, 'upsert');
+      }
+    });
+  }
+
   await runWithConcurrency(jobs, OUTBOX_CONCURRENCY, (run) => run());
 
   const remaining = await getOutbox();
@@ -1900,16 +1912,20 @@ export function pushSale(localId: number): Promise<void> {
 
 export function pushOrder(order: OnlineOrder): Promise<void> | void {
   if (!order.cloudId) return;
-  return enqueue(`onlineOrders/${order.cloudId}`, async () => {
+  const cloudId = order.cloudId;
+  return enqueue(`onlineOrders/${cloudId}`, async () => {
     if (!isSyncEnabled()) return;
-    const current = order.id ? await db.onlineOrders.get(order.id) : order;
-    if (!current) return;
+    const current = order.id !== undefined ? ((await db.onlineOrders.get(order.id)) ?? order) : order;
+    if (!current?.cloudId) return;
     const patch = localOrderPatch(current);
-    const res = await rest('PATCH', url(`onlineOrders/${encodeURIComponent(current.cloudId!)}`, Object.keys(patch)), {
+    const trackOutbox = current.id !== undefined;
+    if (trackOutbox) await markOutbox('onlineOrders', cloudId, 'upsert');
+    const res = await rest('PATCH', url(`onlineOrders/${encodeURIComponent(cloudId)}`, Object.keys(patch)), {
       fields: encodeFields(patch),
     });
     if (res !== null) {
-      await rememberPush('onlineOrders', current.cloudId!, res);
+      if (trackOutbox) await clearOutbox('onlineOrders', cloudId, 'upsert');
+      await rememberPush('onlineOrders', cloudId, res);
       markCollectionDirty('onlineOrders');
     }
   });

@@ -100,6 +100,30 @@ describe('online order mapping', () => {
     expect(patch).not.toHaveProperty('customer');
   });
 
+  it('emits OUT_FOR_DELIVERY status, dispatch stamp, riderName and eta and round-trips via cloudOrderToLocal', () => {
+    const outOrder = cloudOrderToLocal('ORDER_12', {
+      status: 'OUT_FOR_DELIVERY',
+      orderType: 'DELIVERY',
+      total: 2450,
+      saleId: 20,
+      out_for_deliveryAt: '2026-11-29T10:15:00.000Z',
+      riderName: 'Ali Rider',
+      eta: '20 mins',
+      customer: { name: 'Sara', phone: '03001234567', address: 'Phase 5' },
+      items: [],
+    });
+
+    expect(outOrder.riderName).toBe('Ali Rider');
+    expect(outOrder.eta).toBe('20 mins');
+    expect(localOrderPatch(outOrder)).toEqual({
+      status: 'OUT_FOR_DELIVERY',
+      out_for_deliveryAt: '2026-11-29T10:15:00.000Z',
+      riderName: 'Ali Rider',
+      eta: '20 mins',
+      saleId: 20,
+    });
+  });
+
   it('maps a cloud sale to a local sale with no local id', () => {
     const sale = cloudSaleToLocal('SALE_1', {
       localId: 12,

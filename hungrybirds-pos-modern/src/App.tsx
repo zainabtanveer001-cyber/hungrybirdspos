@@ -387,6 +387,7 @@ function App() {
         customer: customer.phone ? customer : undefined,
         deliveryInfo: charges.orderType === 'DELIVERY' ? customer : undefined,
         onlineOrderId: activeOnlineOrder?.cloudId ?? null,
+        onlineOrderLocalId: activeOnlineOrder?.id,
       });
       await closeOnlineOrder(saleId).catch((err) => console.warn('Failed to update online order status:', err));
       const sale: Sale = {
@@ -770,7 +771,11 @@ function App() {
       )}
 
       {deliveriesOpen && (
-        <DeliveriesModal onClose={() => setDeliveriesOpen(false)} notify={notify} />
+        <DeliveriesModal
+          username={session.username}
+          onClose={() => setDeliveriesOpen(false)}
+          notify={notify}
+        />
       )}
 
       {customersOpen && <CustomersModal onClose={() => setCustomersOpen(false)} />}
@@ -916,6 +921,14 @@ function App() {
               loyaltyPoints: Number(sale.loyaltyRedeemPoints) || 0,
             });
             setCustomer(sale.customer || sale.deliveryInfo || {});
+            let linkedOrder: OnlineOrder | undefined;
+            if (sale.onlineOrderId) {
+              linkedOrder = await db.onlineOrders.where('cloudId').equals(sale.onlineOrderId).first();
+            }
+            if (!linkedOrder && sale.id !== undefined) {
+              linkedOrder = (await db.onlineOrders.toArray()).find((o) => o.saleId === sale.id);
+            }
+            setActiveOnlineOrder(linkedOrder ?? null);
             setSalesOpen(false);
             notify(`Order #${sale.id} loaded back into the cart.`);
           }}

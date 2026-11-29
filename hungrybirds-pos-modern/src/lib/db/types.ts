@@ -187,6 +187,8 @@ export interface OnlineOrder {
   completedAt?: string;
   rejectedAt?: string;
   rejectReason?: string;
+  riderName?: string;
+  eta?: string | null;
   /** Firestore doc id of the sale that fulfilled this order, once checked out. */
   saleId?: number;
   updatedAt?: string;
@@ -349,6 +351,9 @@ export interface Setting {
 export interface Delivery {
   id?: number;
   saleId?: number;
+  orderTotal?: number;
+  onlineOrderId?: number;
+  onlineOrderCloudId?: string | null;
   customerName: string;
   customerPhone: string;
   customerAddress: string;

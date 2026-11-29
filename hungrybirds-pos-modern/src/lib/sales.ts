@@ -56,17 +56,19 @@ export interface SaleInput {
   customer?: CustomerInfo;
   deliveryInfo?: CustomerInfo;
   onlineOrderId?: string | null;
+  onlineOrderLocalId?: number;
 }
 
 /** Commits a sale, deducts recipe-linked stock, opens a delivery row and updates the CRM record. */
 export async function recordSale(input: SaleInput): Promise<number> {
+  const { onlineOrderLocalId, ...saleInput } = input;
   const [menuList, categoryList] = await Promise.all([
     Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
     Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
   ]);
   const menuCatById = new Map(menuList.map((m) => [m.id, m.categoryId]));
   const catNameById = new Map(categoryList.map((c) => [c.id, c.name]));
-  const stampedItems: CartItem[] = (input.items || []).map((line) => {
+  const stampedItems: CartItem[] = (saleInput.items || []).map((line) => {
     const catId = line.categoryId || menuCatById.get(line.menuItemId || line.id);
     const catName = line.categoryName || (catId ? catNameById.get(catId) : undefined);
     if (!catId && !catName) return line;
@@ -77,7 +79,7 @@ export async function recordSale(input: SaleInput): Promise<number> {
     };
   });
 
-  const payments = input.payments.map((p) => ({
+  const payments = saleInput.payments.map((p) => ({
     ...p,
     amount: Number(p.amount) || 0,
     change: p.method === 'Cash' && p.cashGiven != null ? Math.max(0, p.cashGiven - p.amount) : 0,
@@ -87,7 +89,7 @@ export async function recordSale(input: SaleInput): Promise<number> {
   const touchedStock = new Set<string>();
   await db.transaction('rw', db.sales, db.inventory, db.recipes, db.deliveries, db.customers, async () => {
     const sale: Sale = {
-      ...input,
+      ...saleInput,
       items: stampedItems,
       payments,
       totalReceived: payments.reduce(
@@ -129,6 +131,9 @@ export async function recordSale(input: SaleInput): Promise<number> {
     if (sale.orderType === 'DELIVERY' && sale.deliveryInfo?.phone) {
       await db.deliveries.add({
         saleId,
+        orderTotal: sale.total,
+        ...(onlineOrderLocalId !== undefined ? { onlineOrderId: onlineOrderLocalId } : {}),
+        ...(sale.onlineOrderId ? { onlineOrderCloudId: sale.onlineOrderId } : {}),
         status: 'PENDING',
         createdAt: sale.timestamp,
         customerName: sale.deliveryInfo.name || '',

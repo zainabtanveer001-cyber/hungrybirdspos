@@ -106,6 +106,8 @@ export function cloudOrderToLocal(cloudId: string, data: Record<string, any>): O
     if (iso) (order as any)[local] = iso;
   }
   if (data.rejectionReason) order.rejectReason = String(data.rejectionReason);
+  if (data.riderName) order.riderName = String(data.riderName);
+  if (data.eta) order.eta = String(data.eta);
   if (data.note) order.note = String(data.note);
   if (Number(data.saleId)) order.saleId = Number(data.saleId);
   return order;
@@ -121,6 +123,8 @@ export function localOrderPatch(order: OnlineOrder): Record<string, unknown> {
     if (iso) patch[cloudField] = iso;
   }
   if (order.rejectReason) patch.rejectionReason = order.rejectReason;
+  if (order.riderName) patch.riderName = order.riderName;
+  if (order.eta) patch.eta = order.eta;
   if (order.saleId) patch.saleId = order.saleId;
   return patch;
 }

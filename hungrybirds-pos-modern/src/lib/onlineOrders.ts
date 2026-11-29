@@ -50,7 +50,7 @@ export async function setOrderStatus(
   id: number,
   status: OnlineOrderStatus,
   user: string,
-  extra: { rejectReason?: string } = {},
+  extra: { rejectReason?: string; riderName?: string; eta?: string | null } = {},
 ): Promise<void> {
   const field = TIMESTAMP_FIELD[status];
   await db.onlineOrders.update(id, {
