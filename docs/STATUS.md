@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 29 (`BUG-021`: Deliveries modal order totals & `OUT_FOR_DELIVERY` / `COMPLETED` website sync)
+- **Current Phase:** Phase 3 Complete — Slice 30 (Bound Multi-Variant Menu Cards with separate per-variant recipes)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-11-29
+- **Last Updated:** 2026-11-30
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -75,11 +75,16 @@
   - **Order total persistence & resolution (`src/lib/db/types.ts`, `src/lib/sales.ts`, `src/lib/deliveries.ts`, `src/components/DeliveriesModal.tsx`):** Added `orderTotal`, `onlineOrderId`, and `onlineOrderCloudId` on `Delivery`, populated them in `recordSale()` for delivery orders, and added multi-source resolution (`findLinkedSale`, `findLinkedOnlineOrder`, `resolveDeliveryOrderTotal`) so both new and legacy/cross-device deliveries prominently display **Order Total** (`Rs X`) alongside `Incl. delivery Rs Y` / `Free delivery` and `Website · <status>` badges across `Pending`, `Active`, and `Completed` sections.
   - **Website status propagation & reliable outbox sync (`src/lib/deliveries.ts`, `src/lib/onlineOrders.ts`, `src/lib/syncMap.ts`, `src/lib/sync.ts`, `src/components/OnlineOrdersModal.tsx`, `src/App.tsx`):** Clicking `Assign & Start` (`startDelivery`) and `Mark delivered` (`completeDelivery`) now resolve the linked `OnlineOrder` (including legacy `saleId`/`cloudId` links), backfill missing link/total fields, update local `onlineOrders` status (`OUT_FOR_DELIVERY` / `COMPLETED`), and push `status`, `out_for_deliveryAt`/`completedAt`, `riderName`, and `eta` via outbox-backed `pushOrder()` (`sync.outbox.upserts.onlineOrders`) so offline/transient errors retry on reconnect without being overwritten by stale polls. Also synced status transitions initiated from `OnlineOrdersModal` (`syncDeliveryFromOnlineOrder`) and preserved website order links when re-opening sales (`App.tsx`).
   - Added 11 regression tests across `tests/deliveries.test.ts` (8), `tests/deliveriesModal.test.tsx` (1), `tests/syncMap.test.ts` (+1), and `tests/sync.test.ts` (+1).
+- **Slice 30 — Bound Multi-Variant Menu Cards with Per-Variant Recipes:**
+  - **Data Model & Helpers (`src/lib/db/types.ts`, `src/lib/variants.ts`, `src/lib/menu.ts`):** Added `variantGroupId`, `variantGroupName`, `variantLabel`, `variantOrder`, and `useCustomModifiers` on `MenuItem` so each variant remains a real `MenuItem` with its own separate `db.recipes` rows and Firestore `/menu/{id}` doc while collapsing into one card (`buildMenuCards`). Implemented atomic `saveVariantGroup()`, `bindExistingMenuItems()`, `unbindVariantItem()`, `unbindVariantGroup()`, and singleton cleanup on `deleteMenuItem()`.
+  - **POS Grid & Fast Picker (`src/components/MenuGrid.tsx`, `src/components/VariantPickerModal.tsx`, `src/App.tsx`):** Bound dishes render as a single card (`4 options`, `Rs 700 – Rs 1,900`, combined `×N in cart` badge); tapping opens `VariantPickerModal` for 1-tap add-and-close (auto-launching `ModifierModal` when required/auto-prompt modifiers apply) plus inline per-size `-`/`+` counters when reopened.
+  - **Admin Multi-Variant Editor & Binder (`src/components/VariantGroupEditor.tsx`, `src/components/AdminSettingsModal.tsx`, `src/components/ModifierGroupsSection.tsx`):** Added preset-driven multi-variant dish authoring (`S/M/L/XL`, `S/M/L`, `Half/Full`) with separate ingredients per variant, `"Copy ingredients from…"` shortcut, shared dish modifiers with per-variant override toggle, `"Bind existing items into 1 card"` workflow, and grouped Admin menu management with inline-confirmed `Unbind`.
+  - Added 7 unit & SSR regression tests across `tests/variants.test.ts` (5) and `tests/variantsUi.test.tsx` (2) covering grouping, binding/unbinding, custom modifiers, and separate per-variant stock deduction/restoration/COGS.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **21 passed (21)** test files, **153 passed (153)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **23 passed (23)** test files, **160 passed (160)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 96 files).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 101 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -93,7 +98,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 142 Vitest unit & regression tests
+npm test          # Run 160 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
