@@ -1,10 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, ImagePlus, Pencil, Plus, Search, Trash2, Upload, X, Cloud } from 'lucide-react';
+import { Download, ImagePlus, Layers, Pencil, Plus, Search, Trash2, Unlink, Upload, X, Cloud } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
-import { compressImageFile, deleteCategory, deleteMenuItem, saveCategory, saveMenuItem, usedInSales } from '../lib/menu';
-import type { RecipeDraft } from '../lib/menu';
+import {
+  compressImageFile,
+  deleteCategory,
+  deleteMenuItem,
+  saveCategory,
+  saveMenuItem,
+  saveVariantGroup,
+  unbindVariantGroup,
+  usedInSales,
+} from '../lib/menu';
+import type { RecipeDraft, VariantDraftRow } from '../lib/menu';
+import { buildMenuCards, createDefaultVariantRows, formatVariantDishName, formatVariantPriceRange } from '../lib/variants';
+import type { MenuVariantGroup } from '../lib/variants';
 import { collectBackup, importBackup } from '../lib/backup';
 import { downloadJson } from '../lib/export';
 import { Modal } from './Modal';
@@ -12,6 +23,7 @@ import { CloudSetupModal } from './CloudSetupModal';
 import { StaffAccountsSection } from './StaffAccountsSection';
 import { LoyaltyRewardsSection } from './LoyaltyRewardsSection';
 import { DishModifierEditor, ModifierLibrarySection } from './ModifierGroupsSection';
+import { BindExistingItemsSection, MultiVariantDishFields, RecipeRows } from './VariantGroupEditor';
 import { readSession } from '../lib/auth';
 import { hasOwnerPin, isValidPin, setOwnerPin } from '../lib/ownerPin';
 import { logAudit } from '../lib/audit';
@@ -39,11 +51,16 @@ export function AdminSettingsModal({ username, notify, onClose }: {
   const categories = useLive(() => db.categories.toArray(), []) ?? [];
   const menu = useLive(() => db.menu.toArray(), []) ?? [];
   const recipes = useLive(() => db.recipes.toArray(), []) ?? [];
+  const inventory = useLive(() => db.inventory.toArray(), []) ?? [];
 
   const [newCategory, setNewCategory] = useState('');
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState<Draft>(BLANK);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [hasVariants, setHasVariants] = useState(false);
+  const [variantRows, setVariantRows] = useState<VariantDraftRow[]>([]);
+  const [confirmUnbindGroupId, setConfirmUnbindGroupId] = useState<string | null>(null);
   const [recipeRows, setRecipeRows] = useState<RecipeDraft[]>([]);
   const [dishModifierGroups, setDishModifierGroups] = useState<ModifierGroup[]>([]);
   const [importReport, setImportReport] = useState<string[] | null>(null);
@@ -74,11 +91,13 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     return map;
   }, [categories]);
 
-  const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return menu
-      .filter((i) => !query || i.name.toLowerCase().includes(query))
-      .sort((a, b) => a.name.localeCompare(b.name));
+  const menuCards = useMemo(() => {
+    const query = search.trim();
+    return [...buildMenuCards(menu, query)].sort((a, b) => {
+      const aName = a.kind === 'group' ? a.name : a.item.name;
+      const bName = b.kind === 'group' ? b.name : b.item.name;
+      return aName.localeCompare(bName);
+    });
   }, [menu, search]);
 
   const recipesByItem = useMemo(() => {
@@ -90,12 +109,37 @@ export function AdminSettingsModal({ username, notify, onClose }: {
   function resetForm() {
     setDraft(BLANK);
     setEditingId(null);
+    setEditingGroupId(null);
+    setHasVariants(false);
+    setVariantRows([]);
     setRecipeRows([]);
     setDishModifierGroups([]);
   }
 
+  function toggleVariantsMode(enabled: boolean) {
+    if (!enabled && editingGroupId) return;
+    setHasVariants(enabled);
+    if (enabled) {
+      setDraft((d) => ({ ...d, soldByWeight: false }));
+      if (variantRows.length < 2) {
+        const starter = createDefaultVariantRows();
+        if (draft.price.trim() || recipeRows.length > 0) {
+          starter[0] = {
+            ...starter[0],
+            price: draft.price,
+            recipes: recipeRows.map((r) => ({ ...r })),
+          };
+        }
+        setVariantRows(starter);
+      }
+    }
+  }
+
   function startEdit(item: MenuItem) {
     setEditingId(item.id);
+    setEditingGroupId(null);
+    setHasVariants(false);
+    setVariantRows([]);
     setDraft({
       name: item.name,
       price: String(item.price ?? ''),
@@ -105,6 +149,47 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     });
     setRecipeRows((recipesByItem.get(item.id) || []).map((r) => ({ inventoryId: r.inventoryId, qtyRequired: String(r.qtyRequired) })));
     setDishModifierGroups(item.modifierGroups ? item.modifierGroups.map((g) => ({ ...g, options: [...(g.options || [])] })) : []);
+  }
+
+  function startEditGroup(group: MenuVariantGroup) {
+    setEditingId(null);
+    setEditingGroupId(group.groupId);
+    setHasVariants(true);
+    setDraft({
+      name: group.name,
+      price: '',
+      categoryId: group.categoryId || categories[0]?.id || '',
+      imageUrl: group.imageUrl || '',
+      soldByWeight: false,
+    });
+    const sharedSource = group.variants.find((v) => !v.useCustomModifiers);
+    setDishModifierGroups(
+      sharedSource?.modifierGroups
+        ? sharedSource.modifierGroups.map((g) => ({ ...g, options: [...(g.options || [])] }))
+        : [],
+    );
+    setRecipeRows([]);
+    setVariantRows(
+      group.variants.map((v) => {
+        const label = v.variantLabel || v.name;
+        const expectedAuto = formatVariantDishName(group.name, label);
+        const customName = v.name !== expectedAuto ? v.name : undefined;
+        return {
+          id: v.id,
+          label,
+          customName,
+          price: String(v.price ?? ''),
+          recipes: (recipesByItem.get(v.id) || []).map((r) => ({
+            inventoryId: r.inventoryId,
+            qtyRequired: String(r.qtyRequired),
+          })),
+          useCustomModifiers: Boolean(v.useCustomModifiers),
+          modifierGroups: v.modifierGroups
+            ? v.modifierGroups.map((g) => ({ ...g, options: [...(g.options || [])] }))
+            : [],
+        };
+      }),
+    );
   }
 
   async function addCategory() {
@@ -128,13 +213,32 @@ export function AdminSettingsModal({ username, notify, onClose }: {
 
   async function submit() {
     try {
-      await saveMenuItem(
-        { ...draft, modifierGroups: dishModifierGroups },
-        recipeRows,
-        username,
-        editingId ?? undefined,
-      );
-      notify(editingId ? `${draft.name.trim()} updated.` : `${draft.name.trim()} added to the menu.`);
+      if (hasVariants) {
+        await saveVariantGroup(
+          {
+            groupId: editingGroupId ?? undefined,
+            groupName: draft.name,
+            categoryId: draft.categoryId,
+            imageUrl: draft.imageUrl,
+            sharedModifierGroups: dishModifierGroups,
+            variants: variantRows,
+          },
+          username,
+        );
+        notify(
+          editingGroupId
+            ? `${draft.name.trim()} variant card updated.`
+            : `${draft.name.trim()} added with ${variantRows.length} variants.`,
+        );
+      } else {
+        await saveMenuItem(
+          { ...draft, modifierGroups: dishModifierGroups },
+          recipeRows,
+          username,
+          editingId ?? undefined,
+        );
+        notify(editingId ? `${draft.name.trim()} updated.` : `${draft.name.trim()} added to the menu.`);
+      }
       resetForm();
     } catch (err) {
       notify((err as Error).message);
@@ -160,6 +264,13 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     } finally {
       if (fileInput.current) fileInput.current.value = '';
     }
+  }
+
+  async function handleUnbindGroup(group: MenuVariantGroup) {
+    const count = await unbindVariantGroup(group.groupId, username);
+    setConfirmUnbindGroupId(null);
+    if (editingGroupId === group.groupId) resetForm();
+    notify(`Unbound ${count} items from "${group.name}".`);
   }
 
   async function remove(item: MenuItem) {
@@ -264,33 +375,41 @@ export function AdminSettingsModal({ username, notify, onClose }: {
 
         <section className="p-3 rounded-xl border border-gray-200 bg-white space-y-2">
           <div className="flex items-center justify-between">
-            <SectionTitle>{editingId ? `Editing "${draft.name}"` : 'Add a menu item'}</SectionTitle>
-            {editingId && (
+            <SectionTitle>
+              {editingGroupId
+                ? `Editing variant card "${draft.name}"`
+                : editingId
+                  ? `Editing "${draft.name}"`
+                  : 'Add a menu item'}
+            </SectionTitle>
+            {(editingId || editingGroupId) && (
               <button type="button" onClick={resetForm} className="text-[10px] font-bold text-gray-500 hover:text-purple-700">
                 Cancel edit
               </button>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className={`grid grid-cols-1 ${hasVariants ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-2`}>
             <input
               type="text"
               value={draft.name}
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-              placeholder="Dish name"
+              placeholder={hasVariants ? 'Card name (e.g. Tikka Pizza)' : 'Dish name'}
               aria-label="Dish name"
               className={INPUT}
             />
-            <input
-              type="number"
-              min={0}
-              step="0.01"
-              value={draft.price}
-              onChange={(e) => setDraft({ ...draft, price: e.target.value })}
-              placeholder={draft.soldByWeight ? 'Rate per kg (Rs)' : 'Price (Rs)'}
-              aria-label="Dish price"
-              className={`${INPUT} font-bold text-purple-800`}
-            />
+            {!hasVariants && (
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={draft.price}
+                onChange={(e) => setDraft({ ...draft, price: e.target.value })}
+                placeholder={draft.soldByWeight ? 'Rate per kg (Rs)' : 'Price (Rs)'}
+                aria-label="Dish price"
+                className={`${INPUT} font-bold text-purple-800`}
+              />
+            )}
             <select
               value={draft.categoryId}
               onChange={(e) => setDraft({ ...draft, categoryId: e.target.value })}
@@ -304,20 +423,40 @@ export function AdminSettingsModal({ username, notify, onClose }: {
             </select>
           </div>
 
-          <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-purple-200 bg-purple-50/40 cursor-pointer">
+          <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 cursor-pointer">
             <input
               type="checkbox"
-              checked={draft.soldByWeight}
-              onChange={(e) => setDraft({ ...draft, soldByWeight: e.target.checked })}
-              className="mt-0.5 rounded accent-purple-600 w-4 h-4 shrink-0"
+              checked={hasVariants}
+              disabled={Boolean(editingGroupId)}
+              onChange={(e) => toggleVariantsMode(e.target.checked)}
+              className="mt-0.5 rounded accent-indigo-600 w-4 h-4 shrink-0 disabled:opacity-60"
             />
             <span className="text-xs leading-snug">
-              <strong className="text-gray-800">Sold by weight (per kg)</strong>
+              <strong className="text-gray-800">Multiple variants / sizes (2+ options in 1 card)</strong>
               <span className="block text-[11px] text-gray-500">
-                Cashier enters weight in kg or g (e.g. Grilled Fish 2.4 kg × Rs 1,800/kg = Rs 4,320).
+                {editingGroupId
+                  ? 'Editing a bound card — use Unbind in the menu list below to split variants back into standalone dishes.'
+                  : 'Group Small, Medium, Large, XL into one POS card with separate prices and separate recipes per size.'}
               </span>
             </span>
           </label>
+
+          {!hasVariants && (
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-purple-200 bg-purple-50/40 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.soldByWeight}
+                onChange={(e) => setDraft({ ...draft, soldByWeight: e.target.checked })}
+                className="mt-0.5 rounded accent-purple-600 w-4 h-4 shrink-0"
+              />
+              <span className="text-xs leading-snug">
+                <strong className="text-gray-800">Sold by weight (per kg)</strong>
+                <span className="block text-[11px] text-gray-500">
+                  Cashier enters weight in kg or g (e.g. Grilled Fish 2.4 kg × Rs 1,800/kg = Rs 4,320).
+                </span>
+              </span>
+            </label>
+          )}
 
           <div className="flex flex-col sm:flex-row gap-2">
             <button
@@ -378,30 +517,61 @@ export function AdminSettingsModal({ username, notify, onClose }: {
             </div>
           )}
 
-          <div className="border-t border-gray-100 pt-2 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-black uppercase tracking-wider text-gray-700">
-                {draft.soldByWeight ? 'Ingredient deductions (per 1 kg sold)' : 'Ingredient deductions'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setRecipeRows((rows) => [...rows, { inventoryId: '', qtyRequired: '' }])}
-                className="text-[10px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded-lg hover:bg-indigo-100"
-              >
-                + Add ingredient
-              </button>
+          {hasVariants ? (
+            <MultiVariantDishFields
+              groupName={draft.name}
+              variants={variantRows}
+              inventory={inventory}
+              onChange={setVariantRows}
+            />
+          ) : (
+            <div className="border-t border-gray-100 pt-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-black uppercase tracking-wider text-gray-700">
+                  {draft.soldByWeight ? 'Ingredient deductions (per 1 kg sold)' : 'Ingredient deductions'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRecipeRows((rows) => [...rows, { inventoryId: '', qtyRequired: '' }])}
+                  className="text-[10px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded-lg hover:bg-indigo-100"
+                >
+                  + Add ingredient
+                </button>
+              </div>
+              <RecipeRows rows={recipeRows} inventory={inventory} onChange={setRecipeRows} />
             </div>
-            <RecipeRows rows={recipeRows} onChange={setRecipeRows} />
-          </div>
+          )}
 
-          <DishModifierEditor groups={dishModifierGroups} onChange={setDishModifierGroups} />
+          <DishModifierEditor
+            groups={dishModifierGroups}
+            onChange={setDishModifierGroups}
+            label={
+              hasVariants
+                ? 'Shared dish extras (inherited by all variants unless overridden)'
+                : 'Dish-specific modifiers (optional)'
+            }
+          />
 
           <div className="flex justify-end pt-1">
             <button type="button" onClick={submit} className={PRIMARY}>
-              {editingId ? 'Save Changes' : 'Add to Menu'}
+              {editingGroupId
+                ? 'Save Variant Card'
+                : editingId
+                  ? 'Save Changes'
+                  : hasVariants
+                    ? 'Add Variant Card'
+                    : 'Add to Menu'}
             </button>
           </div>
         </section>
+
+        <BindExistingItemsSection
+          menu={menu}
+          categories={categories}
+          recipesByItem={recipesByItem}
+          username={username}
+          notify={notify}
+        />
 
         <ModifierLibrarySection username={username} notify={notify} />
 
@@ -428,13 +598,107 @@ export function AdminSettingsModal({ username, notify, onClose }: {
             />
           </div>
 
-          {filtered.length === 0 ? (
+          {menuCards.length === 0 ? (
             <p className="text-gray-400 text-xs text-center py-6">
               {menu.length === 0 ? 'No dishes yet. Add the first one above.' : 'No dishes match that search.'}
             </p>
           ) : (
             <ul className="space-y-1.5 max-h-[40vh] overflow-y-auto custom-scrollbar pr-1">
-              {filtered.map((item) => {
+              {menuCards.map((entry) => {
+                if (entry.kind === 'group') {
+                  const isConfirmingUnbind = confirmUnbindGroupId === entry.groupId;
+                  return (
+                    <li
+                      key={entry.groupId}
+                      className="p-2.5 bg-indigo-50/30 rounded-xl border border-indigo-200 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        {entry.imageUrl ? (
+                          <img src={entry.imageUrl} alt="" className="w-10 h-10 rounded-lg object-cover border border-indigo-200 shrink-0" />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-indigo-100 text-indigo-600 text-[9px] font-bold flex items-center justify-center shrink-0">
+                            VAR
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-gray-800 truncate flex items-center gap-1.5">
+                            <span className="truncate">{entry.name}</span>
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-bold uppercase bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded-full shrink-0">
+                              <Layers className="w-2.5 h-2.5" aria-hidden /> {entry.variants.length} variants
+                            </span>
+                          </p>
+                          <p className="text-[10px] text-gray-600 tabular-nums">
+                            {formatVariantPriceRange(entry.minPrice, entry.maxPrice, formatAmount)}
+                            {' · '}
+                            {categoryName.get(entry.categoryId) || 'Uncategorized'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isConfirmingUnbind ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleUnbindGroup(entry)}
+                                className="bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold px-2 py-1.5 rounded-lg"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmUnbindGroupId(null)}
+                                className="bg-white border border-gray-200 text-gray-700 text-[10px] font-bold px-2 py-1.5 rounded-lg hover:bg-gray-50"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => startEditGroup(entry)}
+                                aria-label={`Edit variant card ${entry.name}`}
+                                className="bg-amber-50 hover:bg-amber-100 text-amber-700 px-2 py-1.5 rounded-lg"
+                              >
+                                <Pencil className="w-3.5 h-3.5" aria-hidden />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmUnbindGroupId(entry.groupId)}
+                                aria-label={`Unbind variant card ${entry.name}`}
+                                title="Unbind variants into separate items"
+                                className="bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-700 px-2 py-1.5 rounded-lg"
+                              >
+                                <Unlink className="w-3.5 h-3.5" aria-hidden />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 pl-12">
+                        {entry.variants.map((variant) => {
+                          const lines = recipesByItem.get(variant.id) || [];
+                          return (
+                            <div
+                              key={variant.id}
+                              className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-white border border-indigo-100 text-[10px]"
+                            >
+                              <span className="font-semibold text-gray-800 truncate">
+                                {variant.variantLabel || variant.name}
+                              </span>
+                              <span className="text-gray-500 shrink-0 tabular-nums">
+                                {formatAmount(variant.price)} · {lines.length} ing.
+                                {variant.useCustomModifiers ? ' · custom extras' : ''}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </li>
+                  );
+                }
+
+                const item = entry.item;
                 const lines = recipesByItem.get(item.id) || [];
                 return (
                   <li key={item.id} className="p-2.5 bg-white rounded-xl border border-gray-200 flex items-center gap-2">
@@ -499,59 +763,6 @@ export function AdminSettingsModal({ username, notify, onClose }: {
       />
     )}
     </>
-  );
-}
-
-function RecipeRows({ rows, onChange }: {
-  rows: RecipeDraft[];
-  onChange: (rows: RecipeDraft[]) => void;
-}) {
-  const inventory = useLive(() => db.inventory.toArray(), []) ?? [];
-
-  if (rows.length === 0) {
-    return <p className="text-[10px] text-gray-400">No ingredients — this dish will not deduct stock when sold.</p>;
-  }
-
-  function update(index: number, patch: Partial<RecipeDraft>) {
-    onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-  }
-
-  return (
-    <ul className="space-y-1.5">
-      {rows.map((row, index) => (
-        <li key={index} className="flex gap-1.5">
-          <select
-            value={row.inventoryId}
-            onChange={(e) => update(index, { inventoryId: e.target.value })}
-            aria-label={`Ingredient ${index + 1}`}
-            className={`${INPUT} flex-1`}
-          >
-            <option value="">Select ingredient...</option>
-            {inventory.map((item) => (
-              <option key={item.id} value={item.id}>{item.name} ({item.unit})</option>
-            ))}
-          </select>
-          <input
-            type="number"
-            min={0}
-            step="0.01"
-            value={row.qtyRequired}
-            onChange={(e) => update(index, { qtyRequired: e.target.value })}
-            placeholder="Qty"
-            aria-label={`Ingredient ${index + 1} quantity`}
-            className={`${INPUT} w-24`}
-          />
-          <button
-            type="button"
-            onClick={() => onChange(rows.filter((_, i) => i !== index))}
-            aria-label={`Remove ingredient ${index + 1}`}
-            className={DANGER}
-          >
-            <Trash2 className="w-3.5 h-3.5" aria-hidden />
-          </button>
-        </li>
-      ))}
-    </ul>
   );
 }
 

@@ -18,6 +18,7 @@ import {
 } from './lib/cart';
 import type { CartCharges } from './lib/cart';
 import { getModifierLibrary, resolveDishModifierGroups } from './lib/modifiers';
+import { buildMenuCards } from './lib/variants';
 import { getCustomer } from './lib/customers';
 import { holdOrder } from './lib/held';
 import { deriveOnlineOrderCharges, setOrderStatus } from './lib/onlineOrders';
@@ -31,6 +32,7 @@ import { MenuGrid } from './components/MenuGrid';
 import { CartPanel } from './components/CartPanel';
 import { PaymentModal } from './components/PaymentModal';
 import { ModifierModal } from './components/ModifierModal';
+import { VariantPickerModal } from './components/VariantPickerModal';
 import { WeightModal } from './components/WeightModal';
 import { HeldOrdersModal } from './components/HeldOrdersModal';
 import { DeliveriesModal } from './components/DeliveriesModal';
@@ -84,6 +86,7 @@ function App() {
   const [loyaltyBalance, setLoyaltyBalance] = useState(0);
   const [modifying, setModifying] = useState<ModifierSession | null>(null);
   const [weighing, setWeighing] = useState<WeightSession | null>(null);
+  const [pickingGroupId, setPickingGroupId] = useState<string | null>(null);
   const modifierLibrary = useLive(() => getModifierLibrary(), []) ?? [];
   const menuItems = useLive(() => db.menu.toArray(), []) ?? [];
   const [paying, setPaying] = useState(false);
@@ -117,6 +120,12 @@ function App() {
 
   const totals = calculateCartTotals(cart, charges);
   const cartQtyByMenuId = useMemo(() => countCartByMenuId(cart), [cart]);
+  const activeVariantEntry = pickingGroupId
+    ? buildMenuCards(menuItems).find(
+        (entry) => entry.kind === 'group' && entry.groupId === pickingGroupId,
+      )
+    : null;
+  const activeVariantGroup = activeVariantEntry?.kind === 'group' ? activeVariantEntry : null;
 
   useEffect(() => {
     initializeApp().catch((err) => console.error('App init failed:', err));
@@ -606,6 +615,7 @@ function App() {
 
             <MenuGrid
               onPick={pickItem}
+              onPickGroup={(group) => setPickingGroupId(group.groupId)}
               onDecrement={decrementMenuItem}
               hasAutoModifiers={(item) => resolveDishModifierGroups(item, modifierLibrary, 'pick').length > 0}
               cartQtyByMenuId={cartQtyByMenuId}
@@ -932,6 +942,25 @@ function App() {
             setSalesOpen(false);
             notify(`Order #${sale.id} loaded back into the cart.`);
           }}
+        />
+      )}
+
+      {activeVariantGroup && (
+        <VariantPickerModal
+          group={activeVariantGroup}
+          cartQtyByMenuId={cartQtyByMenuId}
+          hasAutoModifiers={(variant) => resolveDishModifierGroups(variant, modifierLibrary, 'pick').length > 0}
+          onSelect={(variant) => {
+            setPickingGroupId(null);
+            pickItem(variant);
+          }}
+          onIncrement={(variant) => {
+            const groups = resolveDishModifierGroups(variant, modifierLibrary, 'pick');
+            if (groups.length > 0) setPickingGroupId(null);
+            pickItem(variant);
+          }}
+          onDecrement={(variant) => decrementMenuItem(variant)}
+          onCancel={() => setPickingGroupId(null)}
         />
       )}
 

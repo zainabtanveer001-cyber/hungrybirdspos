@@ -1,14 +1,17 @@
 import { useMemo, useState } from 'react';
-import { Check, Minus, Plus, Search, X } from 'lucide-react';
+import { Check, Layers, Minus, Plus, Search, X } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
+import { buildMenuCards, formatVariantPriceRange, groupCartQty } from '../lib/variants';
+import type { MenuVariantGroup } from '../lib/variants';
 import type { Category, MenuItem } from '../lib/db/types';
 
 const ALL = 'ALL';
 
 interface MenuGridProps {
   onPick: (item: MenuItem) => void;
+  onPickGroup?: (group: MenuVariantGroup) => void;
   onDecrement?: (item: MenuItem) => void;
   hasAutoModifiers?: (item: MenuItem) => boolean;
   cartQtyByMenuId?: Record<string, number>;
@@ -17,6 +20,7 @@ interface MenuGridProps {
 
 export function MenuGrid({
   onPick,
+  onPickGroup,
   onDecrement,
   hasAutoModifiers,
   cartQtyByMenuId = {},
@@ -28,25 +32,38 @@ export function MenuGrid({
   const categories = useLive(() => db.categories.toArray(), []) ?? [];
   const menu = useLive(() => db.menu.toArray(), []) ?? [];
 
+  const allCards = useMemo(() => buildMenuCards(menu), [menu]);
+
   const countByCategory = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const item of menu) counts[item.categoryId] = (counts[item.categoryId] || 0) + 1;
+    for (const entry of allCards) {
+      const catId = entry.kind === 'group' ? entry.categoryId : entry.item.categoryId;
+      counts[catId] = (counts[catId] || 0) + 1;
+    }
     return counts;
-  }, [menu]);
+  }, [allCards]);
 
   const grouped = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    const matches = query ? menu.filter((i) => (i.name || '').toLowerCase().includes(query)) : menu;
+    const query = search.trim();
+    const matches = buildMenuCards(menu, query);
     const known = new Set(categories.map((c) => c.id));
+    const entryCategory = (entry: (typeof matches)[number]) =>
+      entry.kind === 'group' ? entry.categoryId : entry.item.categoryId;
 
     const groups = categories
       .filter((c) => query || selectedCategory === ALL || c.id === selectedCategory)
-      .map((category) => ({ category, items: matches.filter((i) => i.categoryId === category.id) }))
-      .filter((g) => g.items.length > 0);
+      .map((category) => ({
+        category,
+        entries: matches.filter((entry) => entryCategory(entry) === category.id),
+      }))
+      .filter((g) => g.entries.length > 0);
 
-    const orphans = matches.filter((i) => !i.categoryId || !known.has(i.categoryId));
+    const orphans = matches.filter((entry) => {
+      const catId = entryCategory(entry);
+      return !catId || !known.has(catId);
+    });
     if (orphans.length) {
-      groups.push({ category: { id: 'UNCATEGORIZED', name: 'Uncategorized' } as Category, items: orphans });
+      groups.push({ category: { id: 'UNCATEGORIZED', name: 'Uncategorized' } as Category, entries: orphans });
     }
     return groups;
   }, [categories, menu, search, selectedCategory]);
@@ -85,7 +102,7 @@ export function MenuGrid({
         <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none" role="group" aria-label="Menu categories">
           <CategoryButton
             label="All Items"
-            count={menu.length}
+            count={allCards.length}
             active={selectedCategory === ALL}
             onClick={() => setSelectedCategory(ALL)}
           />
@@ -126,11 +143,93 @@ export function MenuGrid({
                 <h4 className="font-display text-base font-medium text-[#273238] mb-2.5 flex items-center gap-2">
                   <span>{group.category.name}</span>
                   <span className="text-xs font-medium text-[#2941e0] bg-[#eff6ff] px-2.5 py-0.5 rounded-[88px] tabular-nums">
-                    {group.items.length}
+                    {group.entries.length}
                   </span>
                 </h4>
                 <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
-                  {group.items.map((item) => {
+                  {group.entries.map((entry) => {
+                    if (entry.kind === 'group') {
+                      const groupQty = groupCartQty(entry.variants, cartQtyByMenuId);
+                      const justAdded = entry.variants.some((v) => v.id === lastAddedMenuId);
+                      return (
+                        <article
+                          key={entry.groupId}
+                          className={`menu-item-card relative w-full text-left rounded-2xl border bg-white overflow-hidden flex flex-col transition-all ${
+                            justAdded
+                              ? '!border-emerald-700 ring-2 ring-emerald-700/35 animate-cart-pop'
+                              : groupQty > 0
+                                ? '!border-[#2941e0] ring-1 ring-[#2941e0]/30'
+                                : 'border-[#e0edff]'
+                          }`}
+                        >
+                          {justAdded ? (
+                            <span
+                              role="status"
+                              className="pointer-events-none absolute top-2 left-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[11px] font-bold shadow-sm"
+                            >
+                              <Check className="w-3 h-3" aria-hidden /> Added
+                            </span>
+                          ) : (
+                            <span className="pointer-events-none absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#eff6ff] border border-[#c5b9fa] text-[#5b3ee0] text-[10px] font-bold shadow-sm">
+                              <Layers className="w-2.5 h-2.5" aria-hidden /> {entry.variants.length} options
+                            </span>
+                          )}
+                          {groupQty > 0 && (
+                            <span
+                              aria-label={`${groupQty} in cart`}
+                              className={`pointer-events-none absolute top-2 right-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-sm tabular-nums ${
+                                justAdded ? 'bg-emerald-700 text-white' : 'bg-[#2941e0] text-white'
+                              }`}
+                            >
+                              ×{groupQty} in cart
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => onPickGroup?.(entry)}
+                            title={`Choose option for ${entry.name}`}
+                            className="w-full text-left flex-1 flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2941e0]"
+                          >
+                            {entry.imageUrl ? (
+                              <img
+                                src={entry.imageUrl}
+                                alt=""
+                                loading="lazy"
+                                className="w-full h-24 object-cover border-b border-[#e0edff]"
+                              />
+                            ) : (
+                              <div className="w-full h-24 bg-[#eff6ff] flex items-center justify-center text-xs font-medium text-[#526066]">
+                                Menu
+                              </div>
+                            )}
+                            <div className="p-3 pb-1.5 flex-1">
+                              <h3 className="font-sans font-medium text-sm text-[#000000] leading-snug line-clamp-2 min-h-10">
+                                {entry.name}
+                              </h3>
+                            </div>
+                          </button>
+
+                          <div className="px-3 pb-3 pt-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[#2941e0] font-semibold text-xs sm:text-sm tabular-nums truncate">
+                                {formatVariantPriceRange(entry.minPrice, entry.maxPrice, formatAmount)}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => onPickGroup?.(entry)}
+                                aria-label={`Choose ${entry.name} option`}
+                                className="inline-flex items-center gap-0.5 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold bg-[#eff6ff] hover:bg-[#2941e0] text-[#2941e0] hover:text-white transition-colors shrink-0"
+                              >
+                                Select
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    }
+
+                    const item = entry.item;
                     const inCartQty = cartQtyByMenuId[item.id] || 0;
                     const justAdded = lastAddedMenuId === item.id;
                     const hasModifiers = hasAutoModifiers

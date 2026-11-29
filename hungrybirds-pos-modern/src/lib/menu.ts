@@ -2,6 +2,7 @@ import { db } from './db';
 import { logAudit } from './audit';
 import { pushCategory, pushMenu } from './sync';
 import { sanitizeModifierGroups } from './modifiers';
+import { formatVariantDishName, newVariantGroupId } from './variants';
 import type { Category, MenuItem, ModifierGroup, Recipe } from './db/types';
 
 export const MAX_IMAGE_DIMENSION = 800;
@@ -80,6 +81,10 @@ export function newMenuItemId(): string {
   return `MENU_${Date.now()}`;
 }
 
+export function newVariantMenuItemId(index: number): string {
+  return `MENU_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 5)}`;
+}
+
 export async function saveCategory(name: string, user: string): Promise<Category> {
   const trimmed = name.trim();
   if (!trimmed) throw new Error('Enter a category name.');
@@ -122,6 +127,58 @@ export interface RecipeDraft {
   qtyRequired: string | number;
 }
 
+export interface VariantDraftRow {
+  id?: string;
+  label: string;
+  customName?: string;
+  price: string | number;
+  recipes: RecipeDraft[];
+  useCustomModifiers?: boolean;
+  modifierGroups?: ModifierGroup[];
+}
+
+export interface VariantGroupInput {
+  groupId?: string;
+  groupName: string;
+  categoryId: string;
+  imageUrl?: string;
+  sharedModifierGroups?: ModifierGroup[];
+  variants: VariantDraftRow[];
+}
+
+function cleanRecipeRows(recipeRows: RecipeDraft[]): Array<{ inventoryId: string; qtyRequired: number }> {
+  return (recipeRows || [])
+    .map((row) => ({ inventoryId: row.inventoryId, qtyRequired: parseFloat(String(row.qtyRequired)) }))
+    .filter((row) => row.inventoryId && Number.isFinite(row.qtyRequired) && row.qtyRequired > 0);
+}
+
+function clearVariantFields(item: MenuItem): MenuItem {
+  return {
+    ...item,
+    variantGroupId: undefined,
+    variantGroupName: undefined,
+    variantLabel: undefined,
+    variantOrder: undefined,
+    useCustomModifiers: undefined,
+  };
+}
+
+/** Clears dangling variant metadata if removing/deleting left a group with just 1 item. */
+async function dissolveSingletonVariantGroups(groupIds: Iterable<string>): Promise<string[]> {
+  const uniqueGroups = [...new Set([...groupIds].filter(Boolean))];
+  if (!uniqueGroups.length) return [];
+  const all = await db.menu.toArray();
+  const clearedIds: string[] = [];
+  for (const gid of uniqueGroups) {
+    const members = all.filter((m) => m.variantGroupId === gid);
+    if (members.length === 1) {
+      await db.menu.put(clearVariantFields(members[0]));
+      clearedIds.push(members[0].id);
+    }
+  }
+  return clearedIds;
+}
+
 /** Writes the item and replaces its recipe rows in one transaction. */
 export async function saveMenuItem(
   draft: MenuItemDraft,
@@ -136,9 +193,7 @@ export async function saveMenuItem(
   if (!draft.categoryId) throw new Error('Choose a category.');
 
   const id = existingId || newMenuItemId();
-  const cleanRecipes = recipeRows
-    .map((row) => ({ inventoryId: row.inventoryId, qtyRequired: parseFloat(String(row.qtyRequired)) }))
-    .filter((row) => row.inventoryId && Number.isFinite(row.qtyRequired) && row.qtyRequired > 0);
+  const cleanRecipes = cleanRecipeRows(recipeRows);
 
   await db.transaction('rw', db.menu, db.recipes, async () => {
     const existing = existingId ? await db.menu.get(existingId) : undefined;
@@ -178,6 +233,241 @@ export async function saveMenuItem(
   return id;
 }
 
+/**
+ * Atomically saves a multi-variant card (2+ `MenuItem` records sharing `variantGroupId`),
+ * replacing each variant's separate recipe rows and safely unbinding any removed members.
+ */
+export async function saveVariantGroup(
+  input: VariantGroupInput,
+  user: string,
+): Promise<{ groupId: string; itemIds: string[] }> {
+  const groupName = input.groupName.trim();
+  if (!groupName) throw new Error('Enter a dish / card name.');
+  if (!input.categoryId) throw new Error('Choose a category.');
+  if (!input.variants || input.variants.length < 2) {
+    throw new Error('Add at least 2 variants (e.g. Small and Large).');
+  }
+
+  const seenLabels = new Set<string>();
+  const validated = input.variants.map((row, index) => {
+    const label = String(row.label || '').trim();
+    if (!label) throw new Error(`Variant #${index + 1} needs a size or option label.`);
+    const key = label.toLowerCase();
+    if (seenLabels.has(key)) {
+      throw new Error(`Duplicate variant label "${label}". Each option must be unique.`);
+    }
+    seenLabels.add(key);
+
+    const price = parseFloat(String(row.price));
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new Error(`Price for "${label}" must be a positive number.`);
+    }
+    return {
+      ...row,
+      label,
+      price,
+      cleanRecipes: cleanRecipeRows(row.recipes),
+    };
+  });
+
+  const isEdit = Boolean(input.groupId?.trim());
+  const groupId = input.groupId?.trim() || newVariantGroupId();
+  const cleanedSharedModifiers = sanitizeModifierGroups(input.sharedModifierGroups ?? []);
+  const itemIds: string[] = [];
+  const pushedSet = new Set<string>();
+
+  await db.transaction('rw', db.menu, db.recipes, async () => {
+    if (isEdit) {
+      const submittedIds = new Set(validated.map((v) => v.id).filter((id): id is string => Boolean(id)));
+      const existingAll = await db.menu.toArray();
+      for (const orphan of existingAll) {
+        if (orphan.variantGroupId === groupId && !submittedIds.has(orphan.id)) {
+          await db.menu.put(clearVariantFields(orphan));
+          pushedSet.add(orphan.id);
+        }
+      }
+    }
+
+    for (let index = 0; index < validated.length; index += 1) {
+      const row = validated[index];
+      const id = row.id?.trim() || newVariantMenuItemId(index);
+      const existing = row.id ? await db.menu.get(row.id) : undefined;
+      const name = row.customName?.trim() || formatVariantDishName(groupName, row.label);
+      const useCustom = Boolean(row.useCustomModifiers);
+      const nextModifiers = useCustom
+        ? sanitizeModifierGroups(row.modifierGroups ?? [])
+        : cleanedSharedModifiers;
+
+      const merged: MenuItem = {
+        ...(existing ?? {}),
+        id,
+        name,
+        price: row.price,
+        categoryId: input.categoryId,
+        imageUrl: input.imageUrl !== undefined ? input.imageUrl.trim() : (existing?.imageUrl || ''),
+        modifierGroups: nextModifiers.length > 0 ? nextModifiers : undefined,
+        available: existing?.available ?? true,
+        soldByWeight: undefined,
+        variantGroupId: groupId,
+        variantGroupName: groupName,
+        variantLabel: row.label,
+        variantOrder: index,
+        useCustomModifiers: useCustom ? true : undefined,
+      };
+
+      await db.menu.put(merged);
+      await db.recipes.where('menuItemId').equals(id).delete();
+      if (row.cleanRecipes.length) {
+        await db.recipes.bulkAdd(row.cleanRecipes.map((r) => ({ ...r, menuItemId: id })) as Recipe[]);
+      }
+      itemIds.push(id);
+      pushedSet.add(id);
+    }
+  });
+
+  await Promise.all([...pushedSet].map((id) => pushMenu(id)));
+  await logAudit(
+    isEdit ? 'VARIANT_GROUP_UPDATED' : 'VARIANT_GROUP_ADDED',
+    `${isEdit ? 'Updated' : 'Created'} variant card "${groupName}" with ${validated.length} options (${validated.map((v) => v.label).join(', ')})`,
+    user,
+  );
+  return { groupId, itemIds };
+}
+
+/** Binds 2+ pre-existing menu items into one POS card while preserving their names, prices, and recipes. */
+export async function bindExistingMenuItems(
+  input: {
+    groupName: string;
+    categoryId: string;
+    imageUrl?: string;
+    items: Array<{ id: string; label: string }>;
+  },
+  user: string,
+): Promise<string> {
+  const groupName = input.groupName.trim();
+  if (!groupName) throw new Error('Enter a name for the combined card.');
+  if (!input.categoryId) throw new Error('Choose a category.');
+  if (!input.items || input.items.length < 2) {
+    throw new Error('Select at least 2 existing items to bind into one card.');
+  }
+
+  const seenIds = new Set<string>();
+  const seenLabels = new Set<string>();
+  const entries = input.items.map((entry, idx) => {
+    const id = String(entry.id || '').trim();
+    const label = String(entry.label || '').trim();
+    if (!id || seenIds.has(id)) throw new Error('Duplicate or missing menu item selection.');
+    seenIds.add(id);
+    if (!label) throw new Error(`Item #${idx + 1} needs a size or option label.`);
+    const labelKey = label.toLowerCase();
+    if (seenLabels.has(labelKey)) {
+      throw new Error(`Duplicate variant label "${label}". Each option must be unique.`);
+    }
+    seenLabels.add(labelKey);
+    return { id, label };
+  });
+
+  const groupId = newVariantGroupId();
+  const touchedIds: string[] = [];
+
+  await db.transaction('rw', db.menu, async () => {
+    const loaded: MenuItem[] = [];
+    for (const entry of entries) {
+      const existing = await db.menu.get(entry.id);
+      if (!existing) throw new Error('One or more selected menu items no longer exist.');
+      if (existing.soldByWeight) {
+        throw new Error(`"${existing.name}" is sold by weight and cannot be bound into a variant card.`);
+      }
+      loaded.push(existing);
+    }
+
+    const previousGroups = loaded
+      .map((m) => m.variantGroupId)
+      .filter((gid): gid is string => Boolean(gid));
+    const modSignatures = new Set(loaded.map((m) => JSON.stringify(m.modifierGroups ?? [])));
+    const hasPerVariantCustomModifiers = modSignatures.size > 1;
+    const sharedPhoto = input.imageUrl?.trim();
+
+    for (let index = 0; index < loaded.length; index += 1) {
+      const item = loaded[index];
+      const label = entries[index].label;
+      await db.menu.put({
+        ...item,
+        categoryId: input.categoryId,
+        imageUrl: sharedPhoto || item.imageUrl || '',
+        variantGroupId: groupId,
+        variantGroupName: groupName,
+        variantLabel: label,
+        variantOrder: index,
+        useCustomModifiers:
+          hasPerVariantCustomModifiers && (item.modifierGroups?.length ?? 0) > 0 ? true : undefined,
+      });
+      touchedIds.push(item.id);
+    }
+
+    const dissolved = await dissolveSingletonVariantGroups(previousGroups);
+    for (const cid of dissolved) {
+      if (!touchedIds.includes(cid)) touchedIds.push(cid);
+    }
+  });
+
+  await Promise.all(touchedIds.map((id) => pushMenu(id)));
+  await logAudit(
+    'VARIANT_GROUP_BOUND',
+    `Bound ${entries.length} existing items into card "${groupName}" (${entries.map((e) => e.label).join(', ')})`,
+    user,
+  );
+  return groupId;
+}
+
+/** Unbinds a single menu item from its variant card, auto-clearing a lone remaining sibling. */
+export async function unbindVariantItem(itemId: string, user: string): Promise<void> {
+  const pushedIds: string[] = [];
+  let itemName = itemId;
+
+  await db.transaction('rw', db.menu, async () => {
+    const target = await db.menu.get(itemId);
+    if (!target || !target.variantGroupId) return;
+    itemName = target.name;
+    const prevGroupId = target.variantGroupId;
+    await db.menu.put(clearVariantFields(target));
+    pushedIds.push(target.id);
+
+    const dissolved = await dissolveSingletonVariantGroups([prevGroupId]);
+    pushedIds.push(...dissolved);
+  });
+
+  if (!pushedIds.length) return;
+  await Promise.all(pushedIds.map((id) => pushMenu(id)));
+  await logAudit('VARIANT_UNBOUND', `Unbound "${itemName}" from its variant card`, user);
+}
+
+/** Unbinds every item in a variant card back into standalone menu items. */
+export async function unbindVariantGroup(groupId: string, user: string): Promise<number> {
+  const pushedIds: string[] = [];
+  let groupName = groupId;
+
+  await db.transaction('rw', db.menu, async () => {
+    const all = await db.menu.toArray();
+    const members = all.filter((m) => m.variantGroupId === groupId);
+    if (!members.length) return;
+    groupName = members.find((m) => m.variantGroupName)?.variantGroupName || members[0].name;
+    for (const member of members) {
+      await db.menu.put(clearVariantFields(member));
+      pushedIds.push(member.id);
+    }
+  });
+
+  if (!pushedIds.length) return 0;
+  await Promise.all(pushedIds.map((id) => pushMenu(id)));
+  await logAudit(
+    'VARIANT_GROUP_UNBOUND',
+    `Unbound ${pushedIds.length} items from variant card "${groupName}"`,
+    user,
+  );
+  return pushedIds.length;
+}
+
 export async function deleteMenuItem(id: string, user: string, force = false): Promise<void> {
   const item = await db.menu.get(id);
   if (!item) return;
@@ -185,10 +475,18 @@ export async function deleteMenuItem(id: string, user: string, force = false): P
     const sales = await usedInSales(id);
     if (sales > 0) throw new Error(`${item.name} appears in ${sales} sale(s). Deleting it keeps those sales but breaks reporting by item.`);
   }
+  const prevGroupId = item.variantGroupId;
+  let clearedSiblingIds: string[] = [];
   await db.transaction('rw', db.menu, db.recipes, async () => {
     await db.recipes.where('menuItemId').equals(id).delete();
     await db.menu.delete(id);
+    if (prevGroupId) {
+      clearedSiblingIds = await dissolveSingletonVariantGroups([prevGroupId]);
+    }
   });
   await pushMenu(id);
+  if (clearedSiblingIds.length) {
+    await Promise.all(clearedSiblingIds.map((sid) => pushMenu(sid)));
+  }
   await logAudit('MENU_ITEM_DELETED', `Deleted "${item.name}" and its recipe`, user);
 }

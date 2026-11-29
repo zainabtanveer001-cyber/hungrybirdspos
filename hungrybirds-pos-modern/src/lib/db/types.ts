@@ -213,6 +213,16 @@ export interface MenuItem {
   soldByWeight?: boolean;
   isAddon?: boolean;
   modifierGroups?: ModifierGroup[];
+  /** Shared group key when 2+ menu items are bound into a single POS variant card. */
+  variantGroupId?: string;
+  /** Display title for the combined POS card (e.g. "Tikka Pizza"). */
+  variantGroupName?: string;
+  /** Short size/option label inside the variant picker (e.g. "Small", "Medium", "Large", "XL"). */
+  variantLabel?: string;
+  /** Explicit sort order (0-based) within the variant group. */
+  variantOrder?: number;
+  /** When true, this variant keeps its own modifierGroups instead of inheriting the group's shared dish modifiers. */
+  useCustomModifiers?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }

@@ -376,9 +376,11 @@ export function ModifierLibrarySection({
 export function DishModifierEditor({
   groups,
   onChange,
+  label = 'Dish-specific modifiers (optional)',
 }: {
   groups: ModifierGroup[];
   onChange: (groups: ModifierGroup[]) => void;
+  label?: string;
 }) {
   const inventory = useLive(() => db.inventory.toArray(), []) ?? [];
 
@@ -407,7 +409,7 @@ export function DishModifierEditor({
     <div className="border-t border-[#e0edff] pt-2.5 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-bold uppercase tracking-wide text-[#273238]">
-          Dish-specific modifiers (optional)
+          {label}
         </span>
         <button
           type="button"
