@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 32 (Custom Deals / Combos with Live Cost & Discount Calculator)
+- **Current Phase:** Phase 3 Complete — Slice 33 / `BUG-022` (Manual stock consumption precision, catalog-edit isolation, `g`/`ml` sub-unit usage controls & reset)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-01
 
@@ -90,11 +90,15 @@
   - **POS Grid, Cart, Receipts, KOT, KDS & Online Orders (`src/components/MenuGrid.tsx`, `src/components/CartPanel.tsx`, `src/lib/receipt.ts`, `src/components/KitchenDisplayModal.tsx`, `src/lib/onlineOrders.ts`, `src/App.tsx`):** Added `Deal` card pills, included-items previews/search, crossed-out regular price + `Save Rs` pills, indented per-deal breakdowns in Cart, Customer Receipts (ESC/POS, HTML & WhatsApp), qty-multiplied kitchen breakdowns on KOT & KDS cards, and online-order deal preservation.
   - **Order Discount Exclusion & Dexie Transaction Safety (`src/lib/cart.ts`, `src/lib/refunds.ts`, `src/lib/categoryAnalytics.ts`, `src/lib/analytics.ts`, `src/lib/sales.ts`, `src/lib/shift.ts`):** Excluded Deals from bill-wide % discounts (`discountableSubtotal`, per-line refund & category revenue allocation) and ensured every transaction touching inventory/recipes pre-loads or explicitly scopes `db.menu` cleanly (`reopenSale`, `recordRefund`).
   - Added 8 regression tests across `tests/deals.test.ts` (4) and `tests/dealsUi.test.tsx` (4).
+- **Slice 33 / `BUG-022` — Phantom Manual Stock Consumption (`manual 5.80 kg`) Fix & Fractional `g`/`ml` Usage Controls:**
+  - **Root Cause Fixed (`src/components/InventoryModal.tsx`):** Editing `Stock on hand` in `InventoryModal` previously called `recordShiftStockDelta()` on every downward stock correction (e.g. typing `0.04` over `5.84` charged `5.80 kg` as shift consumption). `InventoryModal.save()` now updates shelf stock & unit cost without charging shift wastage, and adds explicit column labels (`Name`, `Stock on hand`, `Unit`, `Cost / unit`), `step="any"`, and per-ingredient `Reset` pills when active manual shift deltas exist.
+  - **Fractional & `g`/`ml` Controls + Reset (`src/lib/inventory.ts`, `src/lib/shift.ts`, `src/components/LiveStockPanel.tsx`, `src/components/ShiftSummaryModal.tsx`, `src/components/VariantGroupEditor.tsx`):** Added `roundStockQty()`, `formatStockQty()`, `getSubUnitLabel()`, `convertAdjustmentQty()`, and `clearIngredientShiftDelta()`; updated `LiveStockPanel` with custom fractional inputs and `[kg | g]` / `[L | ml]` unit toggles so staff can deduct `40 g` (`0.04 kg`) directly; exposed `IngredientUsage.inventoryId` and added 1-tap `Reset manual` buttons in `ShiftSummaryModal` to clear mistaken/stale `shiftStockDeltas` before closing shifts; switched `RecipeRows` quantity input to `step="any"`.
+  - Added 4 regression tests across `tests/liveCostAndMenuImage.test.ts` (+2) and `tests/inventoryBug.test.tsx` (2).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **27 passed (27)** test files, **173 passed (173)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **177 passed (177)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 109 files).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -108,7 +112,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 173 Vitest unit & regression tests
+npm test          # Run 177 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
