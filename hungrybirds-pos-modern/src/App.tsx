@@ -227,6 +227,8 @@ function App() {
       qty: 1,
     };
     if (item.categoryId) line.categoryId = item.categoryId;
+    if (item.isDeal || item.dealItems?.length) line.isDeal = true;
+    if (item.dealItems?.length) line.dealItems = item.dealItems;
     addCartItem(line);
   }
 
@@ -255,9 +257,11 @@ function App() {
       : line.name;
     const baseItem: MenuItem = found ?? {
       id: canonicalId,
-      categoryId: '',
+      categoryId: line.categoryId || '',
       name: baseName,
       price: Math.max(0, (Number(line.price) || 0) - modSum),
+      ...(line.isDeal || line.dealItems?.length ? { isDeal: true } : {}),
+      ...(line.dealItems?.length ? { dealItems: line.dealItems } : {}),
     };
     const groups = resolveDishModifierGroups(baseItem, modifierLibrary, 'edit');
     const weightContext =

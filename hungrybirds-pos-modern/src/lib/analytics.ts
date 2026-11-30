@@ -5,7 +5,7 @@ import { isApproved } from './suppliers';
 import {
   computeCategoryBreakdown,
   computeSaleCategoryShares,
-  computeSaleNetMultiplier,
+  computeSaleLineNetMultiplier,
   resolveLineCategory,
 } from './categoryAnalytics';
 import type { CategorySalesRow, SaleCategoryShare } from './categoryAnalytics';
@@ -197,13 +197,13 @@ export async function getAnalytics(period: Period, categoryId?: string): Promise
       bucket.orders++;
     }
 
-    const netMultiplier = computeSaleNetMultiplier(sale);
     for (const item of sale.items || []) {
       const effectiveQty = Math.max(0, (Number(item.qty) || 0) - (Number(item.refundedQty) || 0));
       if (effectiveQty <= 0) continue;
       if (categoryId !== undefined && resolveLineCategory(item, menuById, categoryNameById).categoryId !== categoryId) {
         continue;
       }
+      const netMultiplier = computeSaleLineNetMultiplier(sale, item);
       const name = item.name || 'Unnamed item';
       const row = items.get(name) || { name, metric: 0, detail: 0 };
       row.metric += effectiveQty;
@@ -253,7 +253,7 @@ export function parseLocalDateBoundary(dateStr: string, endOfDay = false): numbe
 }
 
 export async function getPnl(startDate: string, endDate: string): Promise<PnlReport> {
-  const [sales, expenses, inventory, recipes, shiftStart, stockDeltas, closedManual] = await Promise.all([
+  const [sales, expenses, inventory, recipes, shiftStart, stockDeltas, closedManual, menu] = await Promise.all([
     db.sales.toArray(),
     db.expenses.toArray(),
     db.inventory.toArray(),
@@ -261,6 +261,7 @@ export async function getPnl(startDate: string, endDate: string): Promise<PnlRep
     getShiftStart(),
     getShiftStockDeltas(),
     getClosedShiftManualCosts(),
+    Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
   ]);
   const from = parseLocalDateBoundary(startDate, false);
   const to = parseLocalDateBoundary(endDate, true);
@@ -270,6 +271,7 @@ export async function getPnl(startDate: string, endDate: string): Promise<PnlRep
   };
 
   const inventoryById = new Map(inventory.map((item) => [item.id, item]));
+  const menuById = new Map(menu.map((m) => [m.id, m]));
   const inRange = sales.filter((s) => between(s.timestamp));
   const totalSales = inRange.reduce(
     (sum, s) => sum + Math.max(0, amount(s) - (Number(s.refundedAmount) || 0)),
@@ -280,7 +282,7 @@ export async function getPnl(startDate: string, endDate: string): Promise<PnlRep
   // recalculate from the latest inventory unit costs until the shift ends.
   let cogs = inRange.reduce((sum, sale) => {
     if (sale.lockedCost !== undefined) return sum + (Number(sale.lockedCost) || 0);
-    return sum + computeSaleLiveCost(sale, recipes, inventoryById);
+    return sum + computeSaleLiveCost(sale, recipes, inventoryById, menuById);
   }, 0);
 
   // Add locked manual stock costs from closed shifts in the date range.

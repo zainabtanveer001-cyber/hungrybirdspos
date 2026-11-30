@@ -1,7 +1,7 @@
 import { db } from './db';
 import { logAudit } from './audit';
-import { recipeMultiplierForLine } from './cart';
 import { adjustCustomerForRefund } from './customers';
+import { collectLineIngredientRequirements, fetchRecipesForLines, isDealLine } from './deals';
 import { roundAmount } from './format';
 import { collectModifierIngredientUsage } from './modifiers';
 import type { CartItem, PaymentMethod, Sale } from './db/types';
@@ -72,6 +72,39 @@ function paidRatio(sale: Sale): number {
   return 1;
 }
 
+/**
+ * Computes per-line paid share ratios so regular items absorb bill-wide % discounts
+ * while pre-discounted Deals keep their full paid value on partial refunds.
+ */
+function linePaidRatios(sale: Sale): number[] {
+  const items = sale.items || [];
+  const hasDeals = items.some((line) => isDealLine(line));
+  if (hasDeals) {
+    const grossAll = items.reduce(
+      (sum, line) => sum + (Number(line.qty) || 0) * (Number(line.price) || 0),
+      0,
+    );
+    const grossRegular = items.reduce(
+      (sum, line) => (isDealLine(line) ? sum : sum + (Number(line.qty) || 0) * (Number(line.price) || 0)),
+      0,
+    );
+    const pctDiscount = ((grossRegular > 0 ? grossRegular : grossAll) * (Number(sale.discountPercent) || 0)) / 100;
+    const orderDiscount = Number(sale.discountAmount) > 0 ? Number(sale.discountAmount) : pctDiscount;
+    const loyaltyDiscount = Math.max(0, Number(sale.loyaltyDiscount) || 0);
+
+    if (grossAll > 0 && orderDiscount > 0 && grossRegular > 0 && orderDiscount <= grossRegular) {
+      const orderRatioRegular = Math.max(0, (grossRegular - orderDiscount) / grossRegular);
+      const afterOrder = Math.max(0, grossAll - orderDiscount);
+      const loyaltyRatio =
+        loyaltyDiscount > 0 && afterOrder > 0 ? Math.max(0, (afterOrder - loyaltyDiscount) / afterOrder) : 1;
+      return items.map((line) => (isDealLine(line) ? 1 : orderRatioRegular) * loyaltyRatio);
+    }
+  }
+
+  const uniform = paidRatio(sale);
+  return items.map(() => uniform);
+}
+
 export function refundableTotal(sale: Sale): number {
   const everything = (sale.items || []).map((line, index) => ({ index, qty: remainingQty(line) }));
   return computeRefund(sale, everything).amount;
@@ -85,7 +118,7 @@ export function refundableTotal(sale: Sale): number {
 export function computeRefund(sale: Sale, lines: RefundLine[]): RefundPreview {
   const items = sale.items || [];
   const remaining = items.map(remainingQty);
-  const ratio = paidRatio(sale);
+  const ratios = linePaidRatios(sale);
   let amount = 0;
   const taken = new Map<number, number>();
 
@@ -96,13 +129,13 @@ export function computeRefund(sale: Sale, lines: RefundLine[]): RefundPreview {
     const qty = Math.min(Math.max(0, Number(line.qty) || 0), available, available - (taken.get(index) ?? 0));
     if (qty <= 0) continue;
     taken.set(index, (taken.get(index) ?? 0) + qty);
-    amount += qty * (Number(items[index].price) || 0) * ratio;
+    amount += qty * (Number(items[index].price) || 0) * (ratios[index] ?? 1);
   }
 
   const after = remaining.map((qty, index) => qty - (taken.get(index) ?? 0));
   return {
     remaining: after,
-    units: items.map((line) => roundAmount((Number(line.price) || 0) * ratio)),
+    units: items.map((line, index) => roundAmount((Number(line.price) || 0) * (ratios[index] ?? 1))),
     amount: roundAmount(amount),
     fullyRefunded: after.every((qty) => qty <= 0),
   };
@@ -125,7 +158,10 @@ export async function recordRefund(
   const trimmedReason = reason.trim();
   if (!trimmedReason) throw new Error('A refund needs a reason.');
 
-  const preview = await db.transaction('rw', db.sales, db.inventory, db.recipes, db.customers, async () => {
+  const menuList = await Promise.resolve().then(() => db.menu.toArray()).catch(() => []);
+  const menuById = new Map(menuList.map((m) => [m.id, m]));
+
+  const preview = await db.transaction('rw', [db.sales, db.inventory, db.recipes, db.menu, db.customers], async () => {
     const sale = await db.sales.get(saleId);
     if (!sale) throw new Error('Sale record not found.');
 
@@ -178,14 +214,15 @@ export async function recordRefund(
     await adjustCustomerForRefund(sale, result.amount);
     await db.sales.update(saleId, patch);
 
-    for (const line of refundedItems) {
-      const mult = recipeMultiplierForLine(line, false);
-      for (const recipe of await db.recipes.where('menuItemId').equals(line.menuItemId || line.id).toArray()) {
-        const ingredient = await db.inventory.get(recipe.inventoryId);
-        if (!ingredient) continue;
-        const nextStock = Math.round(((Number(ingredient.stock) || 0) + recipe.qtyRequired * mult) * 1000) / 1000;
-        await db.inventory.update(recipe.inventoryId, { stock: nextStock });
-      }
+    const refundRecipes = await fetchRecipesForLines(refundedItems, menuById, (id) =>
+      db.recipes.where('menuItemId').equals(id).toArray(),
+    );
+    const restoredByInventory = collectLineIngredientRequirements(refundedItems, refundRecipes, menuById, false);
+    for (const [inventoryId, restoredQty] of restoredByInventory) {
+      const ingredient = await db.inventory.get(inventoryId);
+      if (!ingredient) continue;
+      const nextStock = Math.round(((Number(ingredient.stock) || 0) + restoredQty) * 1000) / 1000;
+      await db.inventory.update(inventoryId, { stock: nextStock });
     }
     for (const [inventoryId, modQty] of collectModifierIngredientUsage(refundedItems, false)) {
       const ingredient = await db.inventory.get(inventoryId);

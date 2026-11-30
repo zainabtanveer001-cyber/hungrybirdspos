@@ -1,4 +1,5 @@
 import type { CartItem, MenuItem, ModifierSelection, OrderType } from './db/types';
+import { isDealLine } from './deals';
 import { normalizeCharge, roundAmount } from './format';
 
 export const LOYALTY_POINT_VALUE = 1;
@@ -16,6 +17,8 @@ export interface CartCharges {
 
 export interface CartTotals {
   subtotal: number;
+  /** Subtotal of non-deal items eligible for the order-level % discount. */
+  discountableSubtotal: number;
   discountAmount: number;
   deliveryCharge: number;
   packingCharge: number;
@@ -27,7 +30,11 @@ export interface CartTotals {
 
 export function calculateCartTotals(items: CartItem[], charges: CartCharges): CartTotals {
   const subtotal = items.reduce((sum, item) => sum + Number(item.price) * Number(item.qty), 0);
-  const discountAmount = subtotal * (charges.discountPercent / 100);
+  const discountableSubtotal = items.reduce(
+    (sum, item) => (isDealLine(item) ? sum : sum + Number(item.price) * Number(item.qty)),
+    0,
+  );
+  const discountAmount = discountableSubtotal * (charges.discountPercent / 100);
   const deliveryCharge = charges.orderType === 'DELIVERY' ? normalizeCharge(charges.deliveryCharge) : 0;
   const packingCharge = normalizeCharge(charges.packingCharge);
   const otherCharge = normalizeCharge(charges.otherCharge);
@@ -39,7 +46,17 @@ export function calculateCartTotals(items: CartItem[], charges: CartCharges): Ca
   );
   const grandTotal = roundAmount(Math.max(0, taxableAmount + taxAmount - loyaltyDiscount));
 
-  return { subtotal, discountAmount, deliveryCharge, packingCharge, otherCharge, taxAmount, loyaltyDiscount, grandTotal };
+  return {
+    subtotal,
+    discountableSubtotal,
+    discountAmount,
+    deliveryCharge,
+    packingCharge,
+    otherCharge,
+    taxAmount,
+    loyaltyDiscount,
+    grandTotal,
+  };
 }
 
 /** Adds a menu item or increments its qty if already in the cart. */
@@ -158,6 +175,8 @@ export function composeWeightedItem(
     modifiers: selections.length ? selections : undefined,
   };
   if (item.categoryId) line.categoryId = item.categoryId;
+  if (item.isDeal || item.dealItems?.length) line.isDeal = true;
+  if (item.dealItems?.length) line.dealItems = item.dealItems;
   if (trimmedNote) line.note = trimmedNote;
   return line;
 }
@@ -215,6 +234,8 @@ export function composeModifiedItem(
     modifiers: selections.length ? selections : undefined,
   };
   if (item.categoryId) line.categoryId = item.categoryId;
+  if (item.isDeal || item.dealItems?.length) line.isDeal = true;
+  if (item.dealItems?.length) line.dealItems = item.dealItems;
   if (trimmedNote) line.note = trimmedNote;
   return line;
 }

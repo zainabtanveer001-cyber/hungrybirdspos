@@ -1,5 +1,6 @@
 import { formatAmount } from './format';
 import { formatWeightKg, formatWeightShort } from './cart';
+import { formatDealComponentLabel } from './deals';
 import { DEFAULT_PRINTER_SETTINGS, getPrinterSettings, printRaw } from './printer';
 import type { PrinterSettings } from './printer';
 import type { CartItem, Sale } from './db/types';
@@ -195,6 +196,14 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
         encoder.text(wrapped);
       }
       encoder.setSize(0, 0);
+      if (item.dealItems?.length) {
+        const dealQty = Math.max(1, Number(item.qty) || 1);
+        for (const comp of item.dealItems) {
+          for (const compLine of wrapWords(`- ${formatDealComponentLabel(comp, dealQty)}`, cols - 3)) {
+            encoder.text(`   ${compLine}`);
+          }
+        }
+      }
       if (modifiers.length) {
         for (const modLine of wrapWords(`+ ${modifiers.join(', ')}`, cols - 3)) {
           encoder.text(`   ${modLine}`);
@@ -350,6 +359,13 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
 
     for (let i = 1; i < wrappedName.length; i += 1) {
       encoder.text(wrappedName[i]);
+    }
+    if (item.dealItems?.length) {
+      for (const comp of item.dealItems) {
+        for (const compLine of wrapWords(`- ${formatDealComponentLabel(comp, 1)}`, cols - 2)) {
+          encoder.text(`  ${compLine}`);
+        }
+      }
     }
     if (isWeighted) {
       for (const wtLine of wrapWords(
@@ -614,6 +630,11 @@ export function receiptLines(sale: Sale, settings: PrinterSettings = DEFAULT_PRI
       ? `(${formatWeightKg(item.weightKg)} x ${formatAmount(item.unitRate)}/kg)`
       : `x${item.qty}`;
     lines.push(`${item.name} ${qtyLabel}  ${formatAmount(item.price * item.qty)}`);
+    if (item.dealItems?.length) {
+      for (const comp of item.dealItems) {
+        lines.push(`  - ${formatDealComponentLabel(comp, 1)}`);
+      }
+    }
     if (item.note) lines.push(`  Note: ${item.note}`);
     if (item.refundedQty) lines.push(`  (refunded ${item.refundedQty})`);
   }
@@ -696,6 +717,7 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
       return `<tr class="item">
         <td class="name">
           <div class="dish-name">${escapeHtml(baseName)}</div>
+          ${item.dealItems?.length ? item.dealItems.map((comp) => `<div class="mods">- ${escapeHtml(formatDealComponentLabel(comp, 1))}</div>`).join('') : ''}
           ${isWeighted ? `<div class="mods">${escapeHtml(formatWeightKg(item.weightKg!))} &times; ${escapeHtml(formatAmount(item.unitRate!))}/kg</div>` : ''}
           ${modifiers.length ? `<div class="mods">+ ${escapeHtml(modifiers.join(', '))}</div>` : ''}
           ${note ? `<div class="note">* Note: ${escapeHtml(note)}</div>` : ''}
@@ -735,10 +757,17 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
       ${(sale.items || [])
         .map((item) => {
           const { baseName, modifiers, note } = splitItemDisplay(item);
+          const dealQty = Math.max(1, Number(item.qty) || 1);
+          const dealBreakdown = item.dealItems?.length
+            ? item.dealItems
+                .map((comp) => `<div class="k-mod">- ${escapeHtml(formatDealComponentLabel(comp, dealQty))}</div>`)
+                .join('')
+            : '';
           return `<div class="k-item">
             <span class="k-qty">${escapeHtml(item.weightKg ? formatWeightShort(item.weightKg) : `${item.qty}x`)}</span>
             <div class="k-body">
               <div class="k-name">${escapeHtml(baseName)}</div>
+              ${dealBreakdown}
               ${modifiers.length ? `<div class="k-mod">+ ${escapeHtml(modifiers.join(', '))}</div>` : ''}
               ${note ? `<div class="k-note">* Note: ${escapeHtml(note)}</div>` : ''}
             </div>

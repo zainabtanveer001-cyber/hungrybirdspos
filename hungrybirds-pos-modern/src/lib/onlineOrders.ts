@@ -1,5 +1,6 @@
 import { db } from './db';
 import { logAudit } from './audit';
+import { isDealLine } from './deals';
 import { roundAmount } from './format';
 import { pushOrder } from './sync';
 import type { CartCharges } from './cart';
@@ -79,6 +80,8 @@ export async function resolveOrderToCart(order: OnlineOrder): Promise<CartItem[]
   for (const line of order.items || []) {
     const canonicalId = line.menuItemId || line.id;
     const menuItem = canonicalId ? await db.menu.get(canonicalId) : undefined;
+    const isDeal = Boolean(menuItem?.isDeal || line.isDeal || menuItem?.dealItems?.length || line.dealItems?.length);
+    const dealItems = menuItem?.dealItems?.length ? menuItem.dealItems : line.dealItems;
     resolved.push({
       ...line,
       id: menuItem ? menuItem.id : line.id || `CUSTOM_${Date.now()}_${resolved.length}`,
@@ -86,6 +89,9 @@ export async function resolveOrderToCart(order: OnlineOrder): Promise<CartItem[]
       name: menuItem?.name || line.name,
       price: Number(menuItem?.price) || Number(line.price) || 0,
       qty: Number(line.qty) || 1,
+      ...(menuItem?.categoryId ? { categoryId: menuItem.categoryId } : {}),
+      ...(isDeal ? { isDeal: true } : {}),
+      ...(dealItems?.length ? { dealItems } : {}),
     });
   }
   return resolved;
@@ -100,16 +106,21 @@ export function deriveOnlineOrderCharges(items: CartItem[], order: OnlineOrder):
     (sum, line) => sum + (Number(line.price) || 0) * (Number(line.qty) || 0),
     0,
   );
+  const discountableSubtotal = (items || []).reduce(
+    (sum, line) => (isDealLine(line) ? sum : sum + (Number(line.price) || 0) * (Number(line.qty) || 0)),
+    0,
+  );
+  const discountBase = discountableSubtotal > 0 ? discountableSubtotal : itemsSubtotal;
   const orderTotal = Number(order.total) || 0;
 
   let discountPercent = 0;
   if (Number(order.discountPercent) > 0) {
     discountPercent = Math.min(100, Number(order.discountPercent));
-  } else if (Number(order.discountAmount) > 0 && itemsSubtotal > 0) {
-    discountPercent = Math.min(100, roundAmount((Number(order.discountAmount) / itemsSubtotal) * 100));
+  } else if (Number(order.discountAmount) > 0 && discountBase > 0) {
+    discountPercent = Math.min(100, roundAmount((Number(order.discountAmount) / discountBase) * 100));
   }
 
-  const discountedItems = itemsSubtotal * (1 - discountPercent / 100);
+  const discountedItems = itemsSubtotal - discountableSubtotal * (discountPercent / 100);
   let deliveryCharge = 0;
   if (order.orderType === 'DELIVERY') {
     if (Number(order.deliveryCharge) > 0) {
@@ -119,8 +130,11 @@ export function deriveOnlineOrderCharges(items: CartItem[], order: OnlineOrder):
     }
   }
 
-  if (discountPercent === 0 && itemsSubtotal > 0 && orderTotal > 0 && orderTotal < itemsSubtotal) {
-    discountPercent = roundAmount(((itemsSubtotal - orderTotal) / itemsSubtotal) * 100);
+  if (discountPercent === 0 && discountableSubtotal > 0 && orderTotal > 0 && orderTotal < itemsSubtotal) {
+    discountPercent = Math.min(
+      100,
+      roundAmount(((itemsSubtotal - orderTotal) / discountableSubtotal) * 100),
+    );
   }
 
   return {

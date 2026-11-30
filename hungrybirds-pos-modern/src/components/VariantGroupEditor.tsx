@@ -355,7 +355,7 @@ export function BindExistingItemsSection({
 
   const query = filterText.trim().toLowerCase();
   const eligible = menu
-    .filter((item) => !item.variantGroupId && !item.soldByWeight)
+    .filter((item) => !item.variantGroupId && !item.soldByWeight && !item.isDeal)
     .filter((item) => !query || item.name.toLowerCase().includes(query))
     .sort((a, b) => a.name.localeCompare(b.name));
 

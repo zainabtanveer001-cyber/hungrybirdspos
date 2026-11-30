@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, ChefHat, Clock, Flame, Printer } from 'lucide-react';
 import { db } from '../lib/db';
 import { formatWeightShort } from '../lib/cart';
+import { formatDealComponentLabel } from '../lib/deals';
 import { useLive } from '../lib/useLive';
 import { EscPosEncoder } from '../lib/escpos';
 import { printRaw } from '../lib/printer';
@@ -104,6 +105,12 @@ export function KitchenDisplayModal({ onClose, notify }: {
         const name = mods && !item.name.includes(`(${mods})`) ? `${item.name} (${mods})` : item.name;
         const lead = item.weightKg ? formatWeightShort(item.weightKg) : `${item.qty}x`;
         encoder.text(`${lead} ${name}${item.note ? ` - ${item.note}` : ''}`);
+        if (item.dealItems?.length) {
+          const dealQty = Math.max(1, Number(item.qty) || 1);
+          for (const comp of item.dealItems) {
+            encoder.text(`  - ${formatDealComponentLabel(comp, dealQty)}`);
+          }
+        }
       }
       encoder.text('--------------------------------');
       encoder.feed(4);
@@ -220,6 +227,15 @@ export function KitchenDisplayModal({ onClose, notify }: {
                           </span>
                           <div className="min-w-0">
                             <div>{item.name}</div>
+                            {item.dealItems && item.dealItems.length > 0 && (
+                              <ul className="mt-0.5 pl-2 border-l-2 border-purple-300 space-y-0.5 text-xs text-[#273238] font-normal">
+                                {item.dealItems.map((comp, cIdx) => (
+                                  <li key={`${comp.menuItemId}-${cIdx}`}>
+                                    - {formatDealComponentLabel(comp, Math.max(1, Number(item.qty) || 1))}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                             {item.note && <div className="text-xs italic text-red-700">Note: {item.note}</div>}
                           </div>
                         </li>

@@ -1,12 +1,12 @@
 import { db } from './db';
 import { logAudit } from './audit';
-import { recipeMultiplierForLine } from './cart';
 import { computeCategoryBreakdown } from './categoryAnalytics';
 import type { CategorySalesRow } from './categoryAnalytics';
+import { collectLineIngredientRequirements } from './deals';
 import { clearShiftStockDeltas, getShiftStockDeltas } from './inventory';
 import { collectModifierIngredientUsage } from './modifiers';
 import { isApproved } from './suppliers';
-import type { Expense, InventoryItem, Recipe, Sale } from './db/types';
+import type { Expense, InventoryItem, MenuItem, Recipe, Sale } from './db/types';
 
 const SHIFT_START = 'shiftStartTime';
 const OPENING_CASH = 'shiftOpeningCash';
@@ -213,18 +213,14 @@ export function computeSaleLiveCost(
   sale: Sale,
   recipes: Recipe[],
   inventoryById: Map<string, InventoryItem>,
+  menuById?: Map<string, MenuItem>,
 ): number {
   let cost = 0;
-  for (const line of sale.items || []) {
-    const recipeMult = recipeMultiplierForLine(line, true);
-    if (recipeMult <= 0) continue;
-    const itemId = line.menuItemId || line.id;
-    for (const recipe of recipes) {
-      if (recipe.menuItemId !== itemId) continue;
-      const item = inventoryById.get(recipe.inventoryId);
-      const unitCost = Number(item?.cost) || 0;
-      cost += (Number(recipe.qtyRequired) || 0) * recipeMult * unitCost;
-    }
+  const required = collectLineIngredientRequirements(sale.items || [], recipes, menuById, true);
+  for (const [inventoryId, qty] of required) {
+    const item = inventoryById.get(inventoryId);
+    const unitCost = Number(item?.cost) || 0;
+    cost += qty * unitCost;
   }
   for (const [inventoryId, modQty] of collectModifierIngredientUsage(sale.items || [], true)) {
     const item = inventoryById.get(inventoryId);
@@ -243,6 +239,7 @@ export function computeShiftUsage(
   recipes: Recipe[],
   inventory: InventoryItem[],
   manualDeltas: Record<string, number> = {},
+  menuById?: Map<string, MenuItem>,
 ): { ingredients: IngredientUsage[]; consumedCost: number; manualCost: number } {
   const inventoryById = new Map(inventory.map((item) => [item.id, item]));
   const usage = new Map<string, IngredientUsage>();
@@ -267,19 +264,13 @@ export function computeShiftUsage(
   };
 
   for (const sale of shiftSales) {
-    for (const line of sale.items || []) {
-      const recipeMult = recipeMultiplierForLine(line, true);
-      if (recipeMult <= 0) continue;
-      const itemId = line.menuItemId || line.id;
-      for (const recipe of recipes.filter((r) => r.menuItemId === itemId)) {
-        const row = ensureRow(recipe.inventoryId);
-        const qty = (Number(recipe.qtyRequired) || 0) * recipeMult;
-        row.recipeQty += qty;
-        row.qtyConsumed += qty;
-        const addedCost = qty * row.costPerUnit;
-        row.costConsumed += addedCost;
-        consumedCost += addedCost;
-      }
+    for (const [inventoryId, qty] of collectLineIngredientRequirements(sale.items || [], recipes, menuById, true)) {
+      const row = ensureRow(inventoryId);
+      row.recipeQty += qty;
+      row.qtyConsumed += qty;
+      const addedCost = qty * row.costPerUnit;
+      row.costConsumed += addedCost;
+      consumedCost += addedCost;
     }
     for (const [inventoryId, modQty] of collectModifierIngredientUsage(sale.items || [], true)) {
       const row = ensureRow(inventoryId);
@@ -318,7 +309,7 @@ export async function closeShift(
   role?: string,
 ): Promise<ClosedShiftRecord> {
   const now = new Date().toISOString();
-  const [report, sales, inventory, recipes, stockDeltas, closedManual, existingReports] = await Promise.all([
+  const [report, sales, inventory, recipes, stockDeltas, closedManual, existingReports, menu] = await Promise.all([
     buildShiftReport(),
     db.sales.toArray(),
     db.inventory.toArray(),
@@ -326,12 +317,14 @@ export async function closeShift(
     getShiftStockDeltas(),
     getClosedShiftManualCosts(),
     getClosedShiftReports(),
+    Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
   ]);
 
   const from = new Date(report.startedAt).getTime();
   const shiftSales = sales.filter((s: Sale) => new Date(s.timestamp).getTime() >= from);
   const inventoryById = new Map(inventory.map((item) => [item.id, item]));
-  const { manualCost } = computeShiftUsage(shiftSales, recipes, inventory, stockDeltas);
+  const menuById = new Map(menu.map((m) => [m.id, m]));
+  const { manualCost } = computeShiftUsage(shiftSales, recipes, inventory, stockDeltas, menuById);
 
   const countedCash =
     blindInput?.countedCash !== undefined
@@ -362,7 +355,7 @@ export async function closeShift(
   await db.transaction('rw', db.sales, db.settings, async () => {
     for (const sale of shiftSales) {
       if (sale.id != null && sale.lockedCost === undefined) {
-        const lockedCost = computeSaleLiveCost(sale, recipes, inventoryById);
+        const lockedCost = computeSaleLiveCost(sale, recipes, inventoryById, menuById);
         await db.sales.update(sale.id, { lockedCost });
       }
     }
@@ -481,7 +474,8 @@ export async function buildShiftReport(): Promise<ShiftReport> {
     staffDiscounts.set(user, (staffDiscounts.get(user) || 0) + amount);
   }
 
-  const { ingredients, consumedCost } = computeShiftUsage(shiftSales, recipes, inventory, stockDeltas);
+  const menuById = new Map(menu.map((m) => [m.id, m]));
+  const { ingredients, consumedCost } = computeShiftUsage(shiftSales, recipes, inventory, stockDeltas, menuById);
   const shiftExpenses = expenses
     .filter((e: Expense) => isApproved(e) && new Date(e.timestamp).getTime() >= from)
     .reduce((total, e) => total + (Number(e.amount) || 0), 0);

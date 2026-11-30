@@ -4,6 +4,7 @@ import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import { calculateCartTotals, cartItemCount, formatWeightKg, formatWeightShort } from '../lib/cart';
 import type { CartCharges } from '../lib/cart';
+import { formatDealComponentLabel, isDealLine } from '../lib/deals';
 import { formatAmount } from '../lib/format';
 import { CustomerPanel } from './CustomerPanel';
 import type { CartItem, CustomerInfo, OrderType, UserRole } from '../lib/db/types';
@@ -217,7 +218,23 @@ export function CartPanel({
                   }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="font-medium text-sm text-[#000000] leading-snug break-words">{item.name}</div>
+                    <div className="font-medium text-sm text-[#000000] leading-snug break-words flex items-center gap-1.5 flex-wrap">
+                      <span>{item.name}</span>
+                      {isDealLine(item) && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-bold uppercase shrink-0">
+                          Deal
+                        </span>
+                      )}
+                    </div>
+                    {item.dealItems && item.dealItems.length > 0 && (
+                      <ul className="mt-1 pl-2 border-l-2 border-purple-200 space-y-0.5 text-[11px] text-[#526066]">
+                        {item.dealItems.map((comp, idx) => (
+                          <li key={`${comp.menuItemId}-${idx}`} className="leading-snug">
+                            - {formatDealComponentLabel(comp, 1)}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     {item.note && (
                       <div className="text-[11px] italic text-[#526066] mt-0.5 truncate">Note: {item.note}</div>
                     )}
@@ -321,6 +338,14 @@ export function CartPanel({
               <span className="text-xs font-medium text-[#526066]">%</span>
             </div>
           </div>
+
+          {items.some(isDealLine) && discountPercent > 0 && (
+            <p className="text-[11px] font-medium text-[#526066] bg-[#eff6ff]/70 border border-[#e0edff] px-2.5 py-1.5 rounded-[10px] tabular-nums">
+              {totals.discountableSubtotal === 0
+                ? 'Deals are already discounted — order % discount applies to regular items only.'
+                : `Order discount applies to regular items only (${formatAmount(totals.discountableSubtotal)}) · Deals excluded.`}
+            </p>
+          )}
 
           {totals.discountAmount > 0 && (
             <div className="flex justify-between items-center text-xs text-red-700 font-medium bg-red-50 border border-red-200 p-2 rounded-[10px] tabular-nums">

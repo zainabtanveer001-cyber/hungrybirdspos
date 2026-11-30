@@ -1,26 +1,24 @@
 import { db } from './db';
 import { logAudit } from './audit';
-import { recipeMultiplierForLine } from './cart';
 import { reverseCustomerSale, upsertCustomer } from './customers';
+import { collectLineIngredientRequirements, fetchRecipesForLines } from './deals';
 import { collectModifierIngredientUsage } from './modifiers';
 import { deleteSale, pushSale, pushStock } from './sync';
-import type { CartItem, OrderType, PaymentDetail, Sale, CustomerInfo } from './db/types';
+import type { CartItem, CustomerInfo, MenuItem, OrderType, PaymentDetail, Sale } from './db/types';
 
 export const MIN_DELIVERY_ORDER = 500;
 
-export async function verifyStock(items: CartItem[]): Promise<string | null> {
-  const requiredByInventory = new Map<string, number>();
+async function safeLoadMenuMap(): Promise<Map<string, MenuItem>> {
+  const list = await Promise.resolve().then(() => db.menu.toArray()).catch(() => []);
+  return new Map(list.map((m) => [m.id, m]));
+}
 
-  for (const cartItem of items) {
-    const mult = recipeMultiplierForLine(cartItem, false);
-    const recipes = await db.recipes.where('menuItemId').equals(cartItem.menuItemId || cartItem.id).toArray();
-    for (const recipe of recipes) {
-      const qty = (Number(recipe.qtyRequired) || 0) * mult;
-      if (qty > 0) {
-        requiredByInventory.set(recipe.inventoryId, (requiredByInventory.get(recipe.inventoryId) || 0) + qty);
-      }
-    }
-  }
+export async function verifyStock(items: CartItem[]): Promise<string | null> {
+  const menuById = await safeLoadMenuMap();
+  const recipes = await fetchRecipesForLines(items, menuById, (id) =>
+    db.recipes.where('menuItemId').equals(id).toArray(),
+  );
+  const requiredByInventory = collectLineIngredientRequirements(items, recipes, menuById, false);
 
   for (const [inventoryId, modQty] of collectModifierIngredientUsage(items, false)) {
     requiredByInventory.set(inventoryId, (requiredByInventory.get(inventoryId) || 0) + modQty);
@@ -66,16 +64,21 @@ export async function recordSale(input: SaleInput): Promise<number> {
     Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
     Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
   ]);
-  const menuCatById = new Map(menuList.map((m) => [m.id, m.categoryId]));
+  const menuById = new Map(menuList.map((m) => [m.id, m]));
   const catNameById = new Map(categoryList.map((c) => [c.id, c.name]));
   const stampedItems: CartItem[] = (saleInput.items || []).map((line) => {
-    const catId = line.categoryId || menuCatById.get(line.menuItemId || line.id);
+    const liveItem = menuById.get(line.menuItemId || line.id);
+    const catId = line.categoryId || liveItem?.categoryId;
     const catName = line.categoryName || (catId ? catNameById.get(catId) : undefined);
-    if (!catId && !catName) return line;
+    const isDeal = Boolean(line.isDeal || liveItem?.isDeal || line.dealItems?.length || liveItem?.dealItems?.length);
+    const dealItems = line.dealItems?.length ? line.dealItems : liveItem?.dealItems;
+    if (!catId && !catName && !isDeal && !dealItems?.length) return line;
     return {
       ...line,
       ...(catId ? { categoryId: catId } : {}),
       ...(catName ? { categoryName: catName } : {}),
+      ...(isDeal ? { isDeal: true } : {}),
+      ...(dealItems?.length ? { dealItems } : {}),
     };
   });
 
@@ -101,22 +104,19 @@ export async function recordSale(input: SaleInput): Promise<number> {
     };
     saleId = (await db.sales.add(sale)) as number;
 
-    for (const cartItem of sale.items) {
-      const mult = recipeMultiplierForLine(cartItem, false);
-      const recipes = await db.recipes
-        .where('menuItemId')
-        .equals(cartItem.menuItemId || cartItem.id)
-        .toArray();
-      for (const recipe of recipes) {
-        const ingredient = await db.inventory.get(recipe.inventoryId);
-        if (!ingredient) continue;
-        const nextStock = Math.max(
-          0,
-          Math.round(((Number(ingredient.stock) || 0) - recipe.qtyRequired * mult) * 1000) / 1000,
-        );
-        await db.inventory.update(recipe.inventoryId, { stock: nextStock });
-        touchedStock.add(recipe.inventoryId);
-      }
+    const saleRecipes = await fetchRecipesForLines(sale.items, menuById, (id) =>
+      db.recipes.where('menuItemId').equals(id).toArray(),
+    );
+    const requiredByInventory = collectLineIngredientRequirements(sale.items, saleRecipes, menuById, false);
+    for (const [inventoryId, needed] of requiredByInventory) {
+      const ingredient = await db.inventory.get(inventoryId);
+      if (!ingredient) continue;
+      const nextStock = Math.max(
+        0,
+        Math.round(((Number(ingredient.stock) || 0) - needed) * 1000) / 1000,
+      );
+      await db.inventory.update(inventoryId, { stock: nextStock });
+      touchedStock.add(inventoryId);
     }
 
     for (const [inventoryId, modQty] of collectModifierIngredientUsage(sale.items, false)) {
@@ -158,20 +158,20 @@ export async function recordSale(input: SaleInput): Promise<number> {
 }
 
 /** Returns remaining unrefunded recipe- and modifier-linked stock for voided or re-opened items. */
-export async function restoreInventory(items: CartItem[]): Promise<void> {
-  for (const cartItem of items) {
-    const mult = recipeMultiplierForLine(cartItem, true);
-    if (mult <= 0) continue;
-    const recipes = await db.recipes
-      .where('menuItemId')
-      .equals(cartItem.menuItemId || cartItem.id)
-      .toArray();
-    for (const recipe of recipes) {
-      const ingredient = await db.inventory.get(recipe.inventoryId);
-      if (!ingredient) continue;
-      const nextStock = Math.round(((Number(ingredient.stock) || 0) + recipe.qtyRequired * mult) * 1000) / 1000;
-      await db.inventory.update(recipe.inventoryId, { stock: nextStock });
-    }
+export async function restoreInventory(
+  items: CartItem[],
+  preloadedMenuById?: Map<string, MenuItem>,
+): Promise<void> {
+  const menuById = preloadedMenuById ?? (await safeLoadMenuMap());
+  const recipes = await fetchRecipesForLines(items, menuById, (id) =>
+    db.recipes.where('menuItemId').equals(id).toArray(),
+  );
+  const restoredByInventory = collectLineIngredientRequirements(items, recipes, menuById, true);
+  for (const [inventoryId, restoredQty] of restoredByInventory) {
+    const ingredient = await db.inventory.get(inventoryId);
+    if (!ingredient) continue;
+    const nextStock = Math.round(((Number(ingredient.stock) || 0) + restoredQty) * 1000) / 1000;
+    await db.inventory.update(inventoryId, { stock: nextStock });
   }
   for (const [inventoryId, modQty] of collectModifierIngredientUsage(items, true)) {
     const ingredient = await db.inventory.get(inventoryId);
@@ -184,8 +184,9 @@ export async function restoreInventory(items: CartItem[]): Promise<void> {
 
 /** Pulls a completed sale back into the counter cart: restocks remaining qty, reverses CRM, deletes it, audits it. */
 export async function reopenSale(sale: Sale, user: string) {
-  await db.transaction('rw', db.sales, db.inventory, db.recipes, db.deliveries, db.customers, async () => {
-    await restoreInventory(sale.items);
+  const menuById = await safeLoadMenuMap();
+  await db.transaction('rw', [db.sales, db.inventory, db.recipes, db.menu, db.deliveries, db.customers], async () => {
+    await restoreInventory(sale.items, menuById);
     await reverseCustomerSale(sale);
     await db.sales.delete(sale.id!);
     await db.deliveries.where('saleId').equals(sale.id!).delete();

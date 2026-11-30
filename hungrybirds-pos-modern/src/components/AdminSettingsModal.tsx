@@ -26,6 +26,8 @@ import { LoyaltyRewardsSection } from './LoyaltyRewardsSection';
 import { DishModifierEditor, ModifierLibrarySection } from './ModifierGroupsSection';
 import { RecipeImportModal } from './RecipeImportModal';
 import { BindExistingItemsSection, MultiVariantDishFields, RecipeRows } from './VariantGroupEditor';
+import { DealMakerSection } from './DealMakerSection';
+import type { DealMakerHandle } from './DealMakerSection';
 import { readSession } from '../lib/auth';
 import { hasOwnerPin, isValidPin, setOwnerPin } from '../lib/ownerPin';
 import { logAudit } from '../lib/audit';
@@ -60,6 +62,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
   const [draft, setDraft] = useState<Draft>(BLANK);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const dealMakerRef = useRef<DealMakerHandle>(null);
   const [hasVariants, setHasVariants] = useState(false);
   const [variantRows, setVariantRows] = useState<VariantDraftRow[]>([]);
   const [confirmUnbindGroupId, setConfirmUnbindGroupId] = useState<string | null>(null);
@@ -280,12 +283,34 @@ export function AdminSettingsModal({ username, notify, onClose }: {
 
   async function remove(item: MenuItem) {
     const sales = await usedInSales(item.id);
-    const warning = sales ? `\n\nIt appears in ${sales} recorded sale(s).` : '';
-    if (!window.confirm(`Delete "${item.name}" and its recipe?${warning}`)) return;
+    const affectedDeals = item.isDeal
+      ? []
+      : menu.filter((m) => m.isDeal && m.dealItems?.some((c) => c.menuItemId === item.id));
+    const warnings = [
+      sales ? `It appears in ${sales} recorded sale(s).` : '',
+      affectedDeals.length
+        ? `Used in ${affectedDeals.length} deal(s): ${affectedDeals.map((d) => d.name).join(', ')} (stored snapshot recipes will stay safe).`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const suffix = warnings ? `\n\n${warnings}` : '';
+    if (!window.confirm(`Delete "${item.name}"${item.isDeal ? ' deal' : ' and its recipe'}?${suffix}`)) return;
     try {
       await deleteMenuItem(item.id, username, true);
       if (editingId === item.id) resetForm();
+      dealMakerRef.current?.clearIfEditing(item.id);
       notify(`${item.name} deleted.`);
+    } catch (err) {
+      notify((err as Error).message);
+    }
+  }
+
+  async function removeDealDirect(deal: MenuItem) {
+    try {
+      await deleteMenuItem(deal.id, username, true);
+      dealMakerRef.current?.clearIfEditing(deal.id);
+      notify(`${deal.name} deleted.`);
     } catch (err) {
       notify((err as Error).message);
     }
@@ -593,6 +618,17 @@ export function AdminSettingsModal({ username, notify, onClose }: {
           notify={notify}
         />
 
+        <DealMakerSection
+          menu={menu}
+          categories={categories}
+          recipes={recipes}
+          inventory={inventory}
+          username={username}
+          notify={notify}
+          actionRef={dealMakerRef}
+          onDeleteDeal={(deal) => void removeDealDirect(deal)}
+        />
+
         <ModifierLibrarySection username={username} notify={notify} />
 
         {readSession()?.role === 'OWNER' && <OwnerPinSection username={username} notify={notify} />}
@@ -732,6 +768,11 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-bold text-gray-800 truncate flex items-center gap-1.5">
                         <span className="truncate">{item.name}</span>
+                        {item.isDeal && (
+                          <span className="text-[9px] font-bold uppercase bg-purple-100 text-purple-900 px-1.5 py-0.5 rounded-full shrink-0">
+                            Deal
+                          </span>
+                        )}
                         {item.soldByWeight && (
                           <span className="text-[9px] font-bold uppercase bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded-full shrink-0">
                             Per kg
@@ -743,7 +784,9 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                         {' · '}
                         {categoryName.get(item.categoryId) || 'Uncategorized'}
                         {' · '}
-                        {lines.length} ingredient{lines.length === 1 ? '' : 's'}
+                        {item.isDeal
+                          ? `${item.dealItems?.length || 0} deal item${(item.dealItems?.length || 0) === 1 ? '' : 's'}${item.regularPrice && item.regularPrice > item.price ? ` · Save ${formatAmount(item.regularPrice - item.price)}` : ''}`
+                          : `${lines.length} ingredient${lines.length === 1 ? '' : 's'}`}
                         {item.modifierGroups?.length
                           ? ` · ${item.modifierGroups.length} modifier group${item.modifierGroups.length === 1 ? '' : 's'}`
                           : ''}
@@ -752,7 +795,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                     <div className="flex gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => startEdit(item)}
+                        onClick={() => (item.isDeal ? dealMakerRef.current?.editDeal(item) : startEdit(item))}
                         aria-label={`Edit ${item.name}`}
                         className="bg-amber-50 hover:bg-amber-100 text-amber-700 px-2 py-1.5 rounded-lg"
                       >

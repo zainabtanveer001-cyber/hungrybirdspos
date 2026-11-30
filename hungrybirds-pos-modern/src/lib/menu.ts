@@ -1,9 +1,10 @@
 import { db } from './db';
 import { logAudit } from './audit';
 import { pushCategory, pushMenu } from './sync';
+import { componentMultiplier, formatDealSummary } from './deals';
 import { sanitizeModifierGroups } from './modifiers';
 import { formatVariantDishName, newVariantGroupId } from './variants';
-import type { Category, MenuItem, ModifierGroup, Recipe } from './db/types';
+import type { Category, DealComponent, MenuItem, ModifierGroup, Recipe } from './db/types';
 
 export const MAX_IMAGE_DIMENSION = 800;
 export const IMAGE_JPEG_QUALITY = 0.72;
@@ -146,6 +147,22 @@ export interface VariantGroupInput {
   variants: VariantDraftRow[];
 }
 
+export interface DealComponentInput {
+  menuItemId: string;
+  qty: number;
+  weightKg?: number;
+}
+
+export interface DealDraft {
+  name: string;
+  price: string | number;
+  categoryId: string;
+  imageUrl?: string;
+  description?: string;
+  available?: boolean;
+  components: DealComponentInput[];
+}
+
 function cleanRecipeRows(recipeRows: RecipeDraft[]): Array<{ inventoryId: string; qtyRequired: number }> {
   return (recipeRows || [])
     .map((row) => ({ inventoryId: row.inventoryId, qtyRequired: parseFloat(String(row.qtyRequired)) }))
@@ -228,6 +245,107 @@ export async function saveMenuItem(
   await logAudit(
     existingId ? 'MENU_ITEM_UPDATED' : 'MENU_ITEM_ADDED',
     `${existingId ? 'Updated' : 'Added'} "${name}" at ${price}${draft.soldByWeight ? '/kg' : ''} with ${cleanRecipes.length} recipe line(s)`,
+    user,
+  );
+  return id;
+}
+
+/** Saves or updates a custom fixed Deal / Combo with component dishes and snapshot fallback recipes. */
+export async function saveDealItem(
+  draft: DealDraft,
+  user: string,
+  existingId?: string,
+): Promise<string> {
+  const name = draft.name.trim();
+  const price = parseFloat(String(draft.price));
+  if (!name) throw new Error('Enter a deal name.');
+  if (!Number.isFinite(price) || price <= 0) throw new Error('Deal price must be a positive number.');
+  if (!draft.categoryId) throw new Error('Choose a category for this deal.');
+  if (!draft.components || draft.components.length === 0) {
+    throw new Error('Select at least 1 menu item to include in this deal.');
+  }
+
+  // Merge duplicate (menuItemId, weightKg) selections while keeping order.
+  const mergedComponents = new Map<string, DealComponentInput>();
+  for (const raw of draft.components) {
+    const menuItemId = String(raw.menuItemId || '').trim();
+    const qty = Math.max(0, Number(raw.qty) || 0);
+    const weightKg = raw.weightKg !== undefined ? Math.round(Math.max(0, Number(raw.weightKg) || 0) * 1000) / 1000 : undefined;
+    if (!menuItemId || qty <= 0) continue;
+    const key = weightKg ? `${menuItemId}::wt:${weightKg}` : menuItemId;
+    const prev = mergedComponents.get(key);
+    if (prev) prev.qty += qty;
+    else mergedComponents.set(key, { menuItemId, qty, ...(weightKg ? { weightKg } : {}) });
+  }
+  const cleanInputs = [...mergedComponents.values()];
+  if (cleanInputs.length === 0) {
+    throw new Error('Add at least 1 menu item with a positive quantity.');
+  }
+
+  const id = existingId || newMenuItemId();
+  let summary = '';
+  let regularPrice = 0;
+
+  await db.transaction('rw', db.menu, db.recipes, async () => {
+    const existing = existingId ? await db.menu.get(existingId) : undefined;
+    const dealItems: DealComponent[] = [];
+    let rawRegular = 0;
+
+    for (const comp of cleanInputs) {
+      const compMenu = await db.menu.get(comp.menuItemId);
+      if (!compMenu) {
+        throw new Error('One or more selected deal items no longer exist on the menu.');
+      }
+      if (compMenu.isDeal) {
+        throw new Error(`"${compMenu.name}" is already a deal — deals cannot include other deals.`);
+      }
+      if (compMenu.soldByWeight && (!comp.weightKg || comp.weightKg <= 0)) {
+        throw new Error(`Enter a weight in kg for "${compMenu.name}".`);
+      }
+
+      const compRecipes = await db.recipes.where('menuItemId').equals(compMenu.id).toArray();
+      const fallbackRecipes = compRecipes
+        .map((r) => ({ inventoryId: r.inventoryId, qtyRequired: Number(r.qtyRequired) || 0 }))
+        .filter((r) => r.inventoryId && r.qtyRequired > 0);
+
+      const cleanComp: DealComponent = {
+        menuItemId: compMenu.id,
+        name: compMenu.name,
+        qty: Math.round(comp.qty * 1000) / 1000,
+        ...(compMenu.soldByWeight && comp.weightKg ? { weightKg: comp.weightKg } : {}),
+        ...(fallbackRecipes.length > 0 ? { fallbackRecipes } : {}),
+      };
+      rawRegular += (Number(compMenu.price) || 0) * componentMultiplier(cleanComp);
+      dealItems.push(cleanComp);
+    }
+
+    regularPrice = Math.round(rawRegular * 100) / 100;
+    summary = formatDealSummary(dealItems);
+    const customDesc = draft.description?.trim();
+    const baseRecord: MenuItem = {
+      ...(existing ?? {}),
+      id,
+      name,
+      price,
+      categoryId: draft.categoryId,
+      imageUrl: draft.imageUrl !== undefined ? draft.imageUrl.trim() : (existing?.imageUrl || ''),
+      description: customDesc || `Includes: ${summary}`,
+      available: draft.available ?? existing?.available ?? true,
+      soldByWeight: undefined,
+      isDeal: true,
+      dealItems,
+      regularPrice,
+    };
+    const merged = clearVariantFields(baseRecord);
+
+    await db.menu.put(merged);
+    await db.recipes.where('menuItemId').equals(id).delete();
+  });
+
+  await pushMenu(id);
+  await logAudit(
+    existingId ? 'DEAL_UPDATED' : 'DEAL_ADDED',
+    `${existingId ? 'Updated' : 'Created'} deal "${name}" at ${price} (regular ${regularPrice}): ${summary}`,
     user,
   );
   return id;
@@ -375,6 +493,9 @@ export async function bindExistingMenuItems(
     for (const entry of entries) {
       const existing = await db.menu.get(entry.id);
       if (!existing) throw new Error('One or more selected menu items no longer exist.');
+      if (existing.isDeal) {
+        throw new Error(`"${existing.name}" is a custom deal and cannot be bound into a variant card.`);
+      }
       if (existing.soldByWeight) {
         throw new Error(`"${existing.name}" is sold by weight and cannot be bound into a variant card.`);
       }

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Check, Layers, Minus, Plus, Search, X } from 'lucide-react';
+import { Check, Layers, Minus, Plus, Search, Tag, X } from 'lucide-react';
 import { db } from '../lib/db';
+import { formatDealSummary } from '../lib/deals';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { buildMenuCards, formatVariantPriceRange, groupCartQty } from '../lib/variants';
@@ -232,6 +233,11 @@ export function MenuGrid({
                     const item = entry.item;
                     const inCartQty = cartQtyByMenuId[item.id] || 0;
                     const justAdded = lastAddedMenuId === item.id;
+                    const dealSavings =
+                      item.isDeal && item.regularPrice && item.regularPrice > item.price
+                        ? Math.round((item.regularPrice - item.price) * 100) / 100
+                        : 0;
+                    const dealPreview = item.isDeal && item.dealItems?.length ? formatDealSummary(item.dealItems) : '';
                     const hasModifiers = hasAutoModifiers
                       ? hasAutoModifiers(item)
                       : Boolean(item.modifierGroups?.length);
@@ -252,6 +258,10 @@ export function MenuGrid({
                             className="pointer-events-none absolute top-2 left-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[11px] font-bold shadow-sm"
                           >
                             <Check className="w-3 h-3" aria-hidden /> Added
+                          </span>
+                        ) : item.isDeal ? (
+                          <span className="pointer-events-none absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-bold shadow-sm">
+                            <Tag className="w-2.5 h-2.5" aria-hidden /> Deal
                           </span>
                         ) : item.soldByWeight ? (
                           <span className="pointer-events-none absolute top-2 left-2 z-10 inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold shadow-sm">
@@ -297,15 +307,32 @@ export function MenuGrid({
                             <h3 className="font-sans font-medium text-sm text-[#000000] leading-snug line-clamp-2 min-h-10">
                               {item.name}
                             </h3>
+                            {dealPreview && (
+                              <p className="text-[11px] text-[#526066] mt-0.5 line-clamp-2 leading-snug">
+                                {dealPreview}
+                              </p>
+                            )}
                           </div>
                         </button>
 
                         <div className="px-3 pb-3 pt-1 space-y-2">
                           {inCartQty > 0 ? (
                             <>
-                              <p className="text-[#2941e0] font-semibold text-sm tabular-nums">
-                                {formatAmount(item.price)}{item.soldByWeight ? '/kg' : ''}
-                              </p>
+                              <div className="flex flex-wrap items-baseline gap-1.5">
+                                <p className="text-[#2941e0] font-semibold text-sm tabular-nums">
+                                  {formatAmount(item.price)}{item.soldByWeight ? '/kg' : ''}
+                                </p>
+                                {dealSavings > 0 && (
+                                  <>
+                                    <span className="text-[11px] line-through text-[#616f75] tabular-nums">
+                                      {formatAmount(item.regularPrice!)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold tabular-nums">
+                                      Save {formatAmount(dealSavings)}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
                               <div
                                 role="group"
                                 aria-label={`Quantity in cart for ${item.name}`}
@@ -340,14 +367,26 @@ export function MenuGrid({
                             </>
                           ) : (
                             <div className="flex items-center justify-between gap-2">
-                              <p className="text-[#2941e0] font-semibold text-sm tabular-nums">
-                                {formatAmount(item.price)}{item.soldByWeight ? '/kg' : ''}
-                              </p>
+                              <div className="min-w-0">
+                                <p className="text-[#2941e0] font-semibold text-sm tabular-nums">
+                                  {formatAmount(item.price)}{item.soldByWeight ? '/kg' : ''}
+                                </p>
+                                {dealSavings > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[10px] tabular-nums">
+                                    <span className="line-through text-[#616f75]">
+                                      {formatAmount(item.regularPrice!)}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+                                      Save {formatAmount(dealSavings)}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => onPick(item)}
                                 aria-label={item.soldByWeight ? `Weigh and add ${item.name}` : `Add ${item.name} to cart`}
-                                className="inline-flex items-center gap-0.5 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold bg-[#eff6ff] hover:bg-[#2941e0] text-[#2941e0] hover:text-white transition-colors"
+                                className="inline-flex items-center gap-0.5 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold bg-[#eff6ff] hover:bg-[#2941e0] text-[#2941e0] hover:text-white transition-colors shrink-0"
                               >
                                 <Plus className="w-3.5 h-3.5" aria-hidden /> {item.soldByWeight ? 'Weigh' : 'Add'}
                               </button>

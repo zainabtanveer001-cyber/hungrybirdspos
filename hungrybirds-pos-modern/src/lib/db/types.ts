@@ -89,6 +89,20 @@ export interface CustomerInfo {
   address?: string;
 }
 
+export interface DealFallbackRecipe {
+  inventoryId: string;
+  qtyRequired: number;
+}
+
+export interface DealComponent {
+  menuItemId: string;
+  name: string;
+  qty: number;
+  weightKg?: number;
+  /** Snapshot captured on save so deleting a component dish later does not break refunds or historical COGS. */
+  fallbackRecipes?: DealFallbackRecipe[];
+}
+
 export interface CartItem {
   id: string;
   menuItemId: string;
@@ -107,6 +121,10 @@ export interface CartItem {
   modifiers?: ModifierSelection[];
   note?: string;
   customPrice?: number;
+  /** True when this cart/sale line is a pre-configured Deal / Combo (excluded from bill-wide % discounts). */
+  isDeal?: boolean;
+  /** Snapshot of deal components at order time for receipt/KOT/KDS breakdown and deleted-dish fallback. */
+  dealItems?: DealComponent[];
 }
 
 /** Shape persisted by the original app — keep it identical so existing carts still read. */
@@ -211,6 +229,12 @@ export interface MenuItem {
   available?: boolean;
   /** When true, `price` represents selling rate per kg and cashier enters item weight at POS. */
   soldByWeight?: boolean;
+  /** True when this menu item is a fixed Deal / Combo bundling multiple menu dishes. */
+  isDeal?: boolean;
+  /** Included menu dishes (and optional fallback recipes) for this Deal. */
+  dealItems?: DealComponent[];
+  /** Sum of included items' regular selling prices when this Deal was saved/edited. */
+  regularPrice?: number;
   isAddon?: boolean;
   modifierGroups?: ModifierGroup[];
   /** Shared group key when 2+ menu items are bound into a single POS variant card. */

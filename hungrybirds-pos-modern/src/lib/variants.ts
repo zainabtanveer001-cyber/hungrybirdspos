@@ -154,7 +154,8 @@ export function buildMenuCards(items: readonly MenuItem[], query = ''): MenuCard
 
   return rawCards.filter((entry) => {
     if (entry.kind === 'single') {
-      return (entry.item.name || '').toLowerCase().includes(q);
+      if ((entry.item.name || '').toLowerCase().includes(q)) return true;
+      return Boolean(entry.item.dealItems?.some((comp) => (comp.name || '').toLowerCase().includes(q)));
     }
     if (entry.name.toLowerCase().includes(q)) return true;
     return entry.variants.some(
