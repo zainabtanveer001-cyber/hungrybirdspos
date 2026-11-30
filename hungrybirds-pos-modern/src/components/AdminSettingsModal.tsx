@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, ImagePlus, Layers, Pencil, Plus, Search, Trash2, Unlink, Upload, X, Cloud } from 'lucide-react';
+import { CopyPlus, Download, ImagePlus, Layers, Pencil, Plus, Search, Trash2, Unlink, Upload, X, Cloud } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
@@ -16,6 +16,7 @@ import {
 import type { RecipeDraft, VariantDraftRow } from '../lib/menu';
 import { buildMenuCards, createDefaultVariantRows, formatVariantDishName, formatVariantPriceRange } from '../lib/variants';
 import type { MenuVariantGroup } from '../lib/variants';
+import { buildRecipeSourceOptions, mergeImportedRecipes } from '../lib/recipeImport';
 import { collectBackup, importBackup } from '../lib/backup';
 import { downloadJson } from '../lib/export';
 import { Modal } from './Modal';
@@ -23,6 +24,7 @@ import { CloudSetupModal } from './CloudSetupModal';
 import { StaffAccountsSection } from './StaffAccountsSection';
 import { LoyaltyRewardsSection } from './LoyaltyRewardsSection';
 import { DishModifierEditor, ModifierLibrarySection } from './ModifierGroupsSection';
+import { RecipeImportModal } from './RecipeImportModal';
 import { BindExistingItemsSection, MultiVariantDishFields, RecipeRows } from './VariantGroupEditor';
 import { readSession } from '../lib/auth';
 import { hasOwnerPin, isValidPin, setOwnerPin } from '../lib/ownerPin';
@@ -65,6 +67,9 @@ export function AdminSettingsModal({ username, notify, onClose }: {
   const [dishModifierGroups, setDishModifierGroups] = useState<ModifierGroup[]>([]);
   const [importReport, setImportReport] = useState<string[] | null>(null);
   const [showCloudSetup, setShowCloudSetup] = useState(false);
+  const [importTarget, setImportTarget] = useState<
+    { kind: 'single' } | { kind: 'variant'; index: number } | null
+  >(null);
   const [compressingImage, setCompressingImage] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
@@ -288,7 +293,12 @@ export function AdminSettingsModal({ username, notify, onClose }: {
 
   return (
     <>
-      <Modal title="Admin Settings" onClose={onClose} wide>
+      <Modal
+        title="Admin Settings"
+        onClose={onClose}
+        wide
+        closeDisabled={showCloudSetup || Boolean(importTarget)}
+      >
         <div className="space-y-4">
         <section className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-2">
           <SectionTitle>Cloud Setup & Data</SectionTitle>
@@ -523,20 +533,30 @@ export function AdminSettingsModal({ username, notify, onClose }: {
               variants={variantRows}
               inventory={inventory}
               onChange={setVariantRows}
+              onRequestImport={(variantIndex) => setImportTarget({ kind: 'variant', index: variantIndex })}
             />
           ) : (
             <div className="border-t border-gray-100 pt-2 space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[10px] font-black uppercase tracking-wider text-gray-700">
                   {draft.soldByWeight ? 'Ingredient deductions (per 1 kg sold)' : 'Ingredient deductions'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setRecipeRows((rows) => [...rows, { inventoryId: '', qtyRequired: '' }])}
-                  className="text-[10px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded-lg hover:bg-indigo-100"
-                >
-                  + Add ingredient
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setImportTarget({ kind: 'single' })}
+                    className="text-[10px] font-black text-purple-800 bg-purple-50 border border-purple-200 px-2 py-1 rounded-lg hover:bg-purple-100 flex items-center gap-1"
+                  >
+                    <CopyPlus className="w-3 h-3" aria-hidden /> Import from dishes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRecipeRows((rows) => [...rows, { inventoryId: '', qtyRequired: '' }])}
+                    className="text-[10px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded-lg hover:bg-indigo-100"
+                  >
+                    + Add ingredient
+                  </button>
+                </div>
               </div>
               <RecipeRows rows={recipeRows} inventory={inventory} onChange={setRecipeRows} />
             </div>
@@ -762,6 +782,59 @@ export function AdminSettingsModal({ username, notify, onClose }: {
         onClose={() => setShowCloudSetup(false)}
       />
     )}
+    {importTarget && (() => {
+      const isVariantTarget = importTarget.kind === 'variant';
+      const variantRow = isVariantTarget ? variantRows[importTarget.index] : undefined;
+      const targetLabel = isVariantTarget
+        ? `${draft.name.trim() || 'Variant card'} — ${variantRow?.label.trim() || `Variant #${importTarget.index + 1}`}`
+        : (draft.name.trim() || 'New dish');
+      const existingRows = isVariantTarget ? (variantRow?.recipes ?? []) : recipeRows;
+      const existingInventoryIds = existingRows
+        .map((r) => r.inventoryId.trim())
+        .filter(Boolean);
+      const sources = buildRecipeSourceOptions({
+        menu,
+        recipes,
+        categories,
+        excludeMenuId: isVariantTarget ? variantRow?.id ?? null : editingId,
+        siblingVariants: isVariantTarget
+          ? variantRows.map((v, index) => ({
+              index,
+              id: v.id,
+              label: v.label,
+              recipes: v.recipes,
+            }))
+          : undefined,
+        excludeSiblingIndex: isVariantTarget ? importTarget.index : null,
+      });
+
+      return (
+        <RecipeImportModal
+          targetLabel={targetLabel}
+          sources={sources}
+          inventory={inventory}
+          existingInventoryIds={existingInventoryIds}
+          onCancel={() => setImportTarget(null)}
+          onImport={(staged, mode) => {
+            if (isVariantTarget) {
+              setVariantRows((rows) =>
+                rows.map((row, idx) =>
+                  idx === importTarget.index
+                    ? { ...row, recipes: mergeImportedRecipes(row.recipes, staged, mode) }
+                    : row,
+                ),
+              );
+            } else {
+              setRecipeRows((rows) => mergeImportedRecipes(rows, staged, mode));
+            }
+            setImportTarget(null);
+            notify(
+              `Imported ${staged.length} ingredient${staged.length === 1 ? '' : 's'} into ${targetLabel}.`,
+            );
+          }}
+        />
+      );
+    })()}
     </>
   );
 }

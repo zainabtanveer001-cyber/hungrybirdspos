@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Layers, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CopyPlus, Layers, Plus, Trash2 } from 'lucide-react';
 import { formatAmount } from '../lib/format';
 import { bindExistingMenuItems } from '../lib/menu';
 import type { RecipeDraft, VariantDraftRow } from '../lib/menu';
@@ -85,11 +85,13 @@ export function MultiVariantDishFields({
   variants,
   inventory,
   onChange,
+  onRequestImport,
 }: {
   groupName: string;
   variants: VariantDraftRow[];
   inventory: InventoryItem[];
   onChange: (next: VariantDraftRow[]) => void;
+  onRequestImport?: (variantIndex: number) => void;
 }) {
   function updateVariant(index: number, patch: Partial<VariantDraftRow>) {
     onChange(variants.map((row, i) => (i === index ? { ...row, ...patch } : row)));
@@ -240,13 +242,22 @@ export function MultiVariantDishFields({
                         }}
                         className="text-[10px] font-semibold bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500"
                       >
-                        <option value="">Copy ingredients from…</option>
+                        <option value="">Copy from sibling…</option>
                         {copySources.map(({ other, otherIdx }) => (
                           <option key={otherIdx} value={otherIdx}>
                             {other.label.trim() || `Variant #${otherIdx + 1}`} ({other.recipes.length})
                           </option>
                         ))}
                       </select>
+                    )}
+                    {onRequestImport && (
+                      <button
+                        type="button"
+                        onClick={() => onRequestImport(idx)}
+                        className="text-[10px] font-black text-purple-800 bg-purple-50 border border-purple-200 px-2 py-1 rounded-lg hover:bg-purple-100 flex items-center gap-1"
+                      >
+                        <CopyPlus className="w-3 h-3" aria-hidden /> Import from dishes
+                      </button>
                     )}
                     <button
                       type="button"
