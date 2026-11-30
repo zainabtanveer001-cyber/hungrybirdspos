@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-11-30] Multi-Dish Recipe & Ingredient Import (Slice 31)
+- **Recipe Import & Merge Engine (`src/lib/recipeImport.ts`):** Added multi-dish ingredient staging and independent-copy merging (`buildRecipeSourceOptions`, `stageDishIngredients`, `mergeImportedRecipes`, `scaleIngredientQty`) with `Combine / Sum` (default), `Replace existing`, and `Skip duplicates` modes plus 3-decimal quantity rounding.
+- **Importer Modal & Admin Integration (`src/components/RecipeImportModal.tsx`, `src/components/AdminSettingsModal.tsx`, `src/components/VariantGroupEditor.tsx`):** Added an `Import from dishes` modal in both the standalone Dish form and every variant row of Multi-Variant Cards to search multiple dishes, cherry-pick ingredients with scaling presets (`×0.5`, `×1`, `×1.5`, `×2`, custom), tweak staged tray quantities inline, and import cleanly into drafts.
+
 ## [2026-11-30] Bound Multi-Variant Menu Cards & Per-Variant Recipes (Slice 30)
 - **Bound Variants Model & Persistence (`src/lib/db/types.ts`, `src/lib/variants.ts`, `src/lib/menu.ts`):** Added `variantGroupId`, `variantGroupName`, `variantLabel`, `variantOrder`, and `useCustomModifiers` on `MenuItem` so each option stays an independent item with its own price, website sync doc, sales tracking, and separate recipe ingredients (`saveVariantGroup`, `bindExistingMenuItems`, `unbindVariantItem`, `unbindVariantGroup`).
 - **POS Card & Variant Picker (`src/components/MenuGrid.tsx`, `src/components/VariantPickerModal.tsx`, `src/App.tsx`):** Bound variants appear as one POS card showing price range and option count; tapping opens a fast picker to add a size immediately (with live per-size `-`/`+` counters and auto modifier prompt when needed).

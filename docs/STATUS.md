@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 30 (Bound Multi-Variant Menu Cards with separate per-variant recipes)
+- **Current Phase:** Phase 3 Complete — Slice 31 (Multi-Dish Recipe & Ingredient Import across standalone & variant dishes)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-11-30
 
@@ -80,11 +80,15 @@
   - **POS Grid & Fast Picker (`src/components/MenuGrid.tsx`, `src/components/VariantPickerModal.tsx`, `src/App.tsx`):** Bound dishes render as a single card (`4 options`, `Rs 700 – Rs 1,900`, combined `×N in cart` badge); tapping opens `VariantPickerModal` for 1-tap add-and-close (auto-launching `ModifierModal` when required/auto-prompt modifiers apply) plus inline per-size `-`/`+` counters when reopened.
   - **Admin Multi-Variant Editor & Binder (`src/components/VariantGroupEditor.tsx`, `src/components/AdminSettingsModal.tsx`, `src/components/ModifierGroupsSection.tsx`):** Added preset-driven multi-variant dish authoring (`S/M/L/XL`, `S/M/L`, `Half/Full`) with separate ingredients per variant, `"Copy ingredients from…"` shortcut, shared dish modifiers with per-variant override toggle, `"Bind existing items into 1 card"` workflow, and grouped Admin menu management with inline-confirmed `Unbind`.
   - Added 7 unit & SSR regression tests across `tests/variants.test.ts` (5) and `tests/variantsUi.test.tsx` (2) covering grouping, binding/unbinding, custom modifiers, and separate per-variant stock deduction/restoration/COGS.
+- **Slice 31 — Multi-Dish Recipe & Ingredient Import:**
+  - **Staging & Merge Logic (`src/lib/recipeImport.ts`):** Added `buildRecipeSourceOptions()` (excludes self/zero-recipe dishes and surfaces unsaved multi-variant sibling drafts first without duplicates), `stageDishIngredients()`, `mergeImportedRecipes()`, `scaleIngredientQty()`, and `roundRecipeQty()` supporting multi-dish ingredient cherry-picking, independent copy semantics, per-dish quantity scaling (`×0.5`, `×1`, `×1.5`, `×2`, custom), and `sum` / `replace` / `skip` duplicate resolution.
+  - **Importer UI & Admin Wiring (`src/components/RecipeImportModal.tsx`, `src/components/AdminSettingsModal.tsx`, `src/components/VariantGroupEditor.tsx`):** Built `RecipeImportModal` with searchable dish selector, per-ingredient checkboxes, scaling presets, staged multi-dish summary tray with inline editable quantities, and `Import from dishes` triggers on both the standalone Dish form and every variant row of a Multi-Variant Card (with nested-modal `Esc` locking via `closeDisabled`).
+  - Added 5 regression tests across `tests/recipeImport.test.ts` (4) and `tests/recipeImportModal.test.tsx` (1).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **23 passed (23)** test files, **160 passed (160)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **25 passed (25)** test files, **165 passed (165)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 101 files).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 105 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -98,7 +102,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 160 Vitest unit & regression tests
+npm test          # Run 165 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
