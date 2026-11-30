@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 31 (Multi-Dish Recipe & Ingredient Import across standalone & variant dishes)
+- **Current Phase:** Phase 3 Complete — Slice 32 (Custom Deals / Combos with Live Cost & Discount Calculator)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-11-30
+- **Last Updated:** 2026-12-01
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -84,11 +84,17 @@
   - **Staging & Merge Logic (`src/lib/recipeImport.ts`):** Added `buildRecipeSourceOptions()` (excludes self/zero-recipe dishes and surfaces unsaved multi-variant sibling drafts first without duplicates), `stageDishIngredients()`, `mergeImportedRecipes()`, `scaleIngredientQty()`, and `roundRecipeQty()` supporting multi-dish ingredient cherry-picking, independent copy semantics, per-dish quantity scaling (`×0.5`, `×1`, `×1.5`, `×2`, custom), and `sum` / `replace` / `skip` duplicate resolution.
   - **Importer UI & Admin Wiring (`src/components/RecipeImportModal.tsx`, `src/components/AdminSettingsModal.tsx`, `src/components/VariantGroupEditor.tsx`):** Built `RecipeImportModal` with searchable dish selector, per-ingredient checkboxes, scaling presets, staged multi-dish summary tray with inline editable quantities, and `Import from dishes` triggers on both the standalone Dish form and every variant row of a Multi-Variant Card (with nested-modal `Esc` locking via `closeDisabled`).
   - Added 5 regression tests across `tests/recipeImport.test.ts` (4) and `tests/recipeImportModal.test.tsx` (1).
+- **Slice 32 — Custom Deals / Combos with Live Cost & Discount Calculator:**
+  - **Data Model & Live Recipe Engine (`src/lib/db/types.ts`, `src/lib/deals.ts`, `src/lib/menu.ts`, `src/lib/variants.ts`):** Added `DealComponent` & `DealFallbackRecipe`, plus `isDeal`, `dealItems`, and `regularPrice` on `MenuItem` and `CartItem`; added `computeDealMetrics()` (normal menu total, live ingredient COGS, missing-recipe notice, break-even max discount, configurable target-margin max discount, customer savings, net profit, and loss/low-margin/healthy alerts), synced rupee/% pricing helpers, `collectLineIngredientRequirements()` + `fetchRecipesForLines()` reading live component recipes with deleted-dish snapshot fallback, atomic `saveDealItem()` with auto-filled `"Includes: ..."` descriptions and nesting/binding guards.
+  - **Admin Deal Maker UI (`src/components/DealMakerSection.tsx`, `src/components/AdminSettingsModal.tsx`):** Built the searchable dish/variant/weighted item picker, live cost & discount calculator with synced `Deal Selling Price (Rs)` / `Discount (Rs)` / `Discount (%)` inputs, editable `Target Margin %` (default `25%`), `+ "Deals" cat` shortcut, compressed photo upload, and saved deals management with live profit pills.
+  - **POS Grid, Cart, Receipts, KOT, KDS & Online Orders (`src/components/MenuGrid.tsx`, `src/components/CartPanel.tsx`, `src/lib/receipt.ts`, `src/components/KitchenDisplayModal.tsx`, `src/lib/onlineOrders.ts`, `src/App.tsx`):** Added `Deal` card pills, included-items previews/search, crossed-out regular price + `Save Rs` pills, indented per-deal breakdowns in Cart, Customer Receipts (ESC/POS, HTML & WhatsApp), qty-multiplied kitchen breakdowns on KOT & KDS cards, and online-order deal preservation.
+  - **Order Discount Exclusion & Dexie Transaction Safety (`src/lib/cart.ts`, `src/lib/refunds.ts`, `src/lib/categoryAnalytics.ts`, `src/lib/analytics.ts`, `src/lib/sales.ts`, `src/lib/shift.ts`):** Excluded Deals from bill-wide % discounts (`discountableSubtotal`, per-line refund & category revenue allocation) and ensured every transaction touching inventory/recipes pre-loads or explicitly scopes `db.menu` cleanly (`reopenSale`, `recordRefund`).
+  - Added 8 regression tests across `tests/deals.test.ts` (4) and `tests/dealsUi.test.tsx` (4).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **25 passed (25)** test files, **165 passed (165)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **27 passed (27)** test files, **173 passed (173)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 105 files).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 109 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -102,7 +108,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 165 Vitest unit & regression tests
+npm test          # Run 173 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
