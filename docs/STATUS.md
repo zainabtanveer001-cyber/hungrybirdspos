@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 33 / `BUG-022` (Manual stock consumption precision, catalog-edit isolation, `g`/`ml` sub-unit usage controls & reset)
+- **Current Phase:** Phase 3 Complete — Slice 33 / `BUG-022` (Recipe-only shift consumption & P&L COGS, plus fractional `g`/`ml` stock controls)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-01
 
@@ -90,10 +90,10 @@
   - **POS Grid, Cart, Receipts, KOT, KDS & Online Orders (`src/components/MenuGrid.tsx`, `src/components/CartPanel.tsx`, `src/lib/receipt.ts`, `src/components/KitchenDisplayModal.tsx`, `src/lib/onlineOrders.ts`, `src/App.tsx`):** Added `Deal` card pills, included-items previews/search, crossed-out regular price + `Save Rs` pills, indented per-deal breakdowns in Cart, Customer Receipts (ESC/POS, HTML & WhatsApp), qty-multiplied kitchen breakdowns on KOT & KDS cards, and online-order deal preservation.
   - **Order Discount Exclusion & Dexie Transaction Safety (`src/lib/cart.ts`, `src/lib/refunds.ts`, `src/lib/categoryAnalytics.ts`, `src/lib/analytics.ts`, `src/lib/sales.ts`, `src/lib/shift.ts`):** Excluded Deals from bill-wide % discounts (`discountableSubtotal`, per-line refund & category revenue allocation) and ensured every transaction touching inventory/recipes pre-loads or explicitly scopes `db.menu` cleanly (`reopenSale`, `recordRefund`).
   - Added 8 regression tests across `tests/deals.test.ts` (4) and `tests/dealsUi.test.tsx` (4).
-- **Slice 33 / `BUG-022` — Phantom Manual Stock Consumption (`manual 5.80 kg`) Fix & Fractional `g`/`ml` Usage Controls:**
-  - **Root Cause Fixed (`src/components/InventoryModal.tsx`):** Editing `Stock on hand` in `InventoryModal` previously called `recordShiftStockDelta()` on every downward stock correction (e.g. typing `0.04` over `5.84` charged `5.80 kg` as shift consumption). `InventoryModal.save()` now updates shelf stock & unit cost without charging shift wastage, and adds explicit column labels (`Name`, `Stock on hand`, `Unit`, `Cost / unit`), `step="any"`, and per-ingredient `Reset` pills when active manual shift deltas exist.
-  - **Fractional & `g`/`ml` Controls + Reset (`src/lib/inventory.ts`, `src/lib/shift.ts`, `src/components/LiveStockPanel.tsx`, `src/components/ShiftSummaryModal.tsx`, `src/components/VariantGroupEditor.tsx`):** Added `roundStockQty()`, `formatStockQty()`, `getSubUnitLabel()`, `convertAdjustmentQty()`, and `clearIngredientShiftDelta()`; updated `LiveStockPanel` with custom fractional inputs and `[kg | g]` / `[L | ml]` unit toggles so staff can deduct `40 g` (`0.04 kg`) directly; exposed `IngredientUsage.inventoryId` and added 1-tap `Reset manual` buttons in `ShiftSummaryModal` to clear mistaken/stale `shiftStockDeltas` before closing shifts; switched `RecipeRows` quantity input to `step="any"`.
-  - Added 4 regression tests across `tests/liveCostAndMenuImage.test.ts` (+2) and `tests/inventoryBug.test.tsx` (2).
+- **Slice 33 / `BUG-022` — Recipe-Only Shift Consumption & Fractional `g`/`ml` Stock Controls:**
+  - **Root Cause & Permanent Fix (`src/lib/inventory.ts`, `src/lib/shift.ts`, `src/lib/analytics.ts`, `src/components/ShiftSummaryModal.tsx`, `src/components/InventoryModal.tsx`):** Stopped recording `shiftStockDeltas` on manual stock edits and removed manual delta consumption/cost accumulation from `computeShiftUsage()`, `buildShiftReport()`, `closeShift()`, and `getPnl()` (ignoring any leftover `shiftStockDeltas` / `closedShiftManualCosts` keys automatically). Shift Summary `Inventory consumed this shift` and P&L COGS now show and charge strictly actual recipe + modifier ingredients consumed by sold orders, with no manual resets required.
+  - **Fractional `g`/`ml` Controls & Clear Labels (`src/lib/inventory.ts`, `src/components/LiveStockPanel.tsx`, `src/components/InventoryModal.tsx`, `src/components/VariantGroupEditor.tsx`):** Added `roundStockQty()`, `formatStockQty()`, `getSubUnitLabel()`, and `convertAdjustmentQty()`; replaced integer-only `+1`/`-1` buttons in `LiveStockPanel` with fractional inputs + `[kg | g]` / `[L | ml]` unit toggles (`+ Add` / `- Use`) for shelf stock adjustments; added `Name`, `Stock on hand`, `Unit`, `Cost / unit` column labels and `step="any"` on inventory & recipe inputs.
+  - Added 4 regression tests / updates across `tests/liveCostAndMenuImage.test.ts` and `tests/inventoryBug.test.tsx`.
 
 ## 2. Verification Results
 - `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **177 passed (177)** tests.
