@@ -1,6 +1,5 @@
 import { db } from './db';
-import { getShiftStockDeltas } from './inventory';
-import { computeSaleLiveCost, getClosedShiftManualCosts, getShiftStart } from './shift';
+import { computeSaleLiveCost } from './shift';
 import { isApproved } from './suppliers';
 import {
   computeCategoryBreakdown,
@@ -253,14 +252,11 @@ export function parseLocalDateBoundary(dateStr: string, endOfDay = false): numbe
 }
 
 export async function getPnl(startDate: string, endDate: string): Promise<PnlReport> {
-  const [sales, expenses, inventory, recipes, shiftStart, stockDeltas, closedManual, menu] = await Promise.all([
+  const [sales, expenses, inventory, recipes, menu] = await Promise.all([
     db.sales.toArray(),
     db.expenses.toArray(),
     db.inventory.toArray(),
     db.recipes.toArray(),
-    getShiftStart(),
-    getShiftStockDeltas(),
-    getClosedShiftManualCosts(),
     Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
   ]);
   const from = parseLocalDateBoundary(startDate, false);
@@ -279,29 +275,11 @@ export async function getPnl(startDate: string, endDate: string): Promise<PnlRep
   );
 
   // Closed-shift sales use their locked cost snapshot; live-shift sales dynamically
-  // recalculate from the latest inventory unit costs until the shift ends.
-  let cogs = inRange.reduce((sum, sale) => {
+  // recalculate from the latest inventory unit costs strictly from recipe deductions.
+  const cogs = inRange.reduce((sum, sale) => {
     if (sale.lockedCost !== undefined) return sum + (Number(sale.lockedCost) || 0);
     return sum + computeSaleLiveCost(sale, recipes, inventoryById, menuById);
   }, 0);
-
-  // Add locked manual stock costs from closed shifts in the date range.
-  for (const record of closedManual) {
-    if (between(record.closedAt)) {
-      cogs += Number(record.cost) || 0;
-    }
-  }
-
-  // Add live manual stock reductions from the currently open shift if it overlaps [from, to].
-  const shiftStartMs = new Date(shiftStart).getTime();
-  if (Date.now() >= from && shiftStartMs <= to) {
-    for (const [inventoryId, rawQty] of Object.entries(stockDeltas)) {
-      const qty = Math.max(0, Number(rawQty) || 0);
-      if (qty <= 0) continue;
-      const unitCost = Number(inventoryById.get(inventoryId)?.cost) || 0;
-      cogs += qty * unitCost;
-    }
-  }
 
   const totalExpenses = expenses
     .filter((e: Expense) => isApproved(e) && between(e.timestamp))

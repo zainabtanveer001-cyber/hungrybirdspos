@@ -5,7 +5,6 @@ import type { ShiftReport } from '../src/lib/shift';
 
 const fixtures = vi.hoisted(() => ({
   inventory: [] as InventoryItem[],
-  shiftDeltas: {} as Record<string, number>,
   shiftReport: null as ShiftReport | null,
 }));
 
@@ -13,7 +12,6 @@ vi.mock('../src/lib/useLive', () => ({
   useLive: (querier: () => unknown) => {
     const src = querier.toString();
     if (src.includes('.inventory')) return fixtures.inventory;
-    if (src.includes('getShiftStockDeltas')) return fixtures.shiftDeltas;
     if (src.includes('getLowStockThreshold')) return 5;
     if (src.includes('buildShiftReport')) return fixtures.shiftReport;
     if (src.includes('getClosedShiftReports')) return [];
@@ -26,12 +24,11 @@ import { ShiftSummaryModal } from '../src/components/ShiftSummaryModal';
 
 const NOOP = () => {};
 
-describe('BUG-022 UI: ShiftSummaryModal & InventoryModal manual stock clarity and reset actions', () => {
+describe('Recipe-only shift consumption UI (ShiftSummaryModal & InventoryModal)', () => {
   beforeEach(() => {
     fixtures.inventory = [
       { id: 'inv_gas', name: 'Gas cylinder', stock: 5.8, unit: 'kg', cost: 440 },
     ];
-    fixtures.shiftDeltas = { inv_gas: 5.8 };
     fixtures.shiftReport = {
       startedAt: '2026-12-01T00:00:00.000Z',
       openingCash: 1000,
@@ -59,20 +56,20 @@ describe('BUG-022 UI: ShiftSummaryModal & InventoryModal manual stock clarity an
           name: 'Gas cylinder',
           unit: 'kg',
           recipeQty: 0.04,
-          manualQty: 5.8,
-          qtyConsumed: 5.84,
+          manualQty: 0,
+          qtyConsumed: 0.04,
           costPerUnit: 440,
-          costConsumed: 2569.6,
+          costConsumed: 17.6,
         },
       ],
-      consumedCost: 2569.6,
-      grossProfit: -2069.6,
+      consumedCost: 17.6,
+      grossProfit: 482.4,
       shiftExpenses: 0,
-      netProfit: -2069.6,
+      netProfit: 482.4,
     };
   });
 
-  it('shows Reset manual button on ShiftSummaryModal rows that have manual shift consumption', () => {
+  it('shows only actual recipe consumption on ShiftSummaryModal with no manual noise or reset buttons', () => {
     const html = renderToStaticMarkup(
       <ShiftSummaryModal
         username="owner"
@@ -84,21 +81,19 @@ describe('BUG-022 UI: ShiftSummaryModal & InventoryModal manual stock clarity an
     ).replace(/\u00a0/g, ' ');
 
     expect(html).toContain('Gas cylinder');
-    expect(html).toContain('5.84 kg (recipe 0.04, manual 5.80)');
-    expect(html).toContain('Reset manual usage for Gas cylinder');
-    expect(html).toContain('Reset manual');
+    expect(html).toContain('0.04 kg · Rs 440/unit');
+    expect(html).toContain('Rs 17.60');
+    expect(html).not.toContain('manual ');
+    expect(html).not.toContain('Reset manual');
   });
 
-  it('labels Stock on hand clearly in InventoryModal and shows Reset pill for active manual shift usage', () => {
+  it('labels Stock on hand clearly in InventoryModal without manual wastage warnings or reset banners', () => {
     const html = renderToStaticMarkup(
       <InventoryModal onClose={NOOP} notify={NOOP} />,
     ).replace(/\u00a0/g, ' ');
 
     expect(html).toContain('Stock on hand');
     expect(html).toContain('Cost / unit');
-    expect(html).toContain('updates your shelf count without adding shift wastage');
-    expect(html).toContain('Manual shift usage recorded:');
-    expect(html).toContain('5.80 kg');
-    expect(html).toContain('Reset manual shift usage for Gas cylinder');
+    expect(html).not.toContain('Manual shift usage');
   });
 });

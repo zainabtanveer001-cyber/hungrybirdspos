@@ -10,6 +10,7 @@ import {
   SHIFT_STOCK_DELTAS_KEY,
 } from '../src/lib/inventory';
 import { computeSaleLiveCost, computeShiftUsage, getShiftStart } from '../src/lib/shift';
+import { getPnl } from '../src/lib/analytics';
 import { db } from '../src/lib/db';
 import type { InventoryItem, Recipe, Sale } from '../src/lib/db/types';
 
@@ -86,21 +87,21 @@ describe('live shift inventory costing & manual stock deltas', () => {
     const firstPass = computeShiftUsage([sale], recipes, initialInventory, {});
     expect(firstPass.consumedCost).toBe(360);
 
-    // Mid-shift: owner updates patty cost from 150 -> 180 and records 1 manual patty reduction (-1)
+    // Mid-shift: owner updates patty cost from 150 -> 180 (and legacy manual deltas are ignored)
     const updatedInventory: InventoryItem[] = [
       { id: 'inv_patty', name: 'Chicken Patty', stock: 17, unit: 'pcs', cost: 180 },
       { id: 'inv_bun', name: 'Burger Bun', stock: 18, unit: 'pcs', cost: 30 },
     ];
     const deltas = applyStockDelta({}, 'inv_patty', -1);
 
-    // Live recalculation: (2 recipe + 1 manual) * 180 + 2 * 30 = 540 + 60 = Rs 600
+    // Live recalculation counts strictly recipe usage from sold items: 2 * 180 + 2 * 30 = Rs 420
     const secondPass = computeShiftUsage([sale], recipes, updatedInventory, deltas);
-    expect(secondPass.consumedCost).toBe(600);
-    expect(secondPass.manualCost).toBe(180);
+    expect(secondPass.consumedCost).toBe(420);
+    expect(secondPass.manualCost).toBe(0);
     const pattyRow = secondPass.ingredients.find((r) => r.name === 'Chicken Patty');
     expect(pattyRow?.recipeQty).toBe(2);
-    expect(pattyRow?.manualQty).toBe(1);
-    expect(pattyRow?.qtyConsumed).toBe(3);
+    expect(pattyRow?.manualQty).toBe(0);
+    expect(pattyRow?.qtyConsumed).toBe(2);
   });
 
   it('excludes refunded item quantities from live sale cost', () => {
@@ -168,12 +169,8 @@ describe('sub-unit g/ml conversion, rounding, and manual shift delta reset (BUG-
     expect(formatStockQty(5.8)).toBe('5.80');
   });
 
-  it('deducts exact 40g (0.04 kg) via adjustStock without float drift and resets per-ingredient manual delta', async () => {
+  it('deducts exact 40g (0.04 kg) via adjustStock without creating shift consumption and ignores stale manual costs in P&L', async () => {
     const settingsStore = new Map<string, string>();
-    settingsStore.set(
-      SHIFT_STOCK_DELTAS_KEY,
-      JSON.stringify({ inv_gas: 5.8, inv_oil: 1.5 }),
-    );
     const invRow: InventoryItem = {
       id: 'inv_gas',
       name: 'Gas cylinder',
@@ -182,15 +179,9 @@ describe('sub-unit g/ml conversion, rounding, and manual shift delta reset (BUG-
       cost: 440,
     };
 
-    vi.spyOn(db.settings, 'get').mockImplementation(async (key: string) =>
-      settingsStore.has(key) ? { key, value: settingsStore.get(key)! } : undefined,
-    );
-    vi.spyOn(db.settings, 'put').mockImplementation(async (row: { key: string; value: string }) => {
+    const setSpy = vi.spyOn(db.settings, 'put').mockImplementation(async (row: { key: string; value: string }) => {
       settingsStore.set(row.key, row.value);
       return row.key;
-    });
-    vi.spyOn(db.settings, 'delete').mockImplementation(async (key: string) => {
-      settingsStore.delete(key);
     });
     vi.spyOn(db.inventory, 'update').mockImplementation(async (_id: string, patch: Partial<InventoryItem>) => {
       Object.assign(invRow, patch);
@@ -198,18 +189,54 @@ describe('sub-unit g/ml conversion, rounding, and manual shift delta reset (BUG-
     });
     vi.spyOn(db.auditLogs, 'add').mockResolvedValue(1);
 
-    // Clear the bogus 5.80 manual consumption first; keeps other ingredients intact
-    await clearIngredientShiftDelta('inv_gas');
-    expect(JSON.parse(settingsStore.get(SHIFT_STOCK_DELTAS_KEY)!)).toEqual({ inv_oil: 1.5 });
-
-    // Now clear inv_oil too and verify empty settings key is deleted cleanly
-    await clearIngredientShiftDelta('inv_oil');
-    expect(settingsStore.has(SHIFT_STOCK_DELTAS_KEY)).toBe(false);
-
-    // Deduct 40g (-0.04 kg) from 5.84 kg -> stock becomes exact 5.80 and manual delta records exact 0.04
+    // Deduct 40g (-0.04 kg) from 5.84 kg -> shelf stock becomes exact 5.80 without polluting shiftStockDeltas
     const gasDelta = convertAdjustmentQty(40, 'sub');
     await adjustStock(invRow, -gasDelta, 'owner');
     expect(invRow.stock).toBe(5.8);
-    expect(JSON.parse(settingsStore.get(SHIFT_STOCK_DELTAS_KEY)!)).toEqual({ inv_gas: 0.04 });
+    expect(settingsStore.has(SHIFT_STOCK_DELTAS_KEY)).toBe(false);
+    expect(setSpy).not.toHaveBeenCalled();
+
+    // P&L COGS uses strictly sold recipe consumption (0.04 * 440 = 17.6), never manual deltas
+    vi.spyOn(db.sales, 'toArray').mockResolvedValue([
+      {
+        id: 1,
+        timestamp: '2026-12-01T10:00:00.000Z',
+        orderType: 'DINE_IN',
+        serverUser: 'owner',
+        items: [{ id: 'm_dish', menuItemId: 'm_dish', name: 'Dish', price: 200, qty: 1 }],
+        subtotal: 200,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        total: 200,
+        payments: [{ method: 'Cash', amount: 200 }],
+        totalReceived: 200,
+        totalChange: 0,
+      },
+    ]);
+    vi.spyOn(db.expenses, 'toArray').mockResolvedValue([]);
+    vi.spyOn(db.inventory, 'toArray').mockResolvedValue([invRow]);
+    vi.spyOn(db.recipes, 'toArray').mockResolvedValue([
+      { menuItemId: 'm_dish', inventoryId: 'inv_gas', qtyRequired: 0.04 },
+    ]);
+    vi.spyOn(db.menu, 'toArray').mockResolvedValue([]);
+
+    const pnl = await getPnl('2026-12-01', '2026-12-01');
+    expect(pnl.cogs).toBeCloseTo(17.6, 2);
+
+    // clearIngredientShiftDelta remains clean for any standalone cleanup utility call
+    settingsStore.set(SHIFT_STOCK_DELTAS_KEY, JSON.stringify({ inv_gas: 5.8 }));
+    vi.spyOn(db.settings, 'get').mockImplementation(async (key: string) =>
+      settingsStore.has(key) ? { key, value: settingsStore.get(key)! } : undefined,
+    );
+    vi.spyOn(db.settings, 'delete').mockImplementation(async (key: string) => {
+      settingsStore.delete(key);
+    });
+    await clearIngredientShiftDelta('inv_gas');
+    expect(settingsStore.has(SHIFT_STOCK_DELTAS_KEY)).toBe(false);
   });
 });

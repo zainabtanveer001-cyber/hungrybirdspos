@@ -5,7 +5,7 @@ import {
   computeDrawerVariance,
   getClosedShiftReports,
 } from '../lib/shift';
-import { clearIngredientShiftDelta, formatStockQty } from '../lib/inventory';
+import { formatStockQty } from '../lib/inventory';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { Modal } from './Modal';
@@ -210,28 +210,9 @@ export function ShiftSummaryModal({
                 <li key={row.inventoryId} className="p-2.5 bg-white border border-[#e0edff] rounded-[10px] flex justify-between items-center gap-2 text-xs">
                   <div className="min-w-0">
                     <p className="font-semibold text-[#000000] truncate">{row.name}</p>
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#526066] tabular-nums">
-                      <span>
-                        {formatStockQty(row.qtyConsumed)} {row.unit}
-                        {row.manualQty > 0
-                          ? ` (recipe ${formatStockQty(row.recipeQty)}, manual ${formatStockQty(row.manualQty)})`
-                          : ''}{' '}
-                        · {formatAmount(row.costPerUnit)}/unit
-                      </span>
-                      {row.manualQty > 0 && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await clearIngredientShiftDelta(row.inventoryId);
-                            notify(`Cleared manual shift usage for ${row.name}.`);
-                          }}
-                          aria-label={`Reset manual usage for ${row.name}`}
-                          className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-semibold transition"
-                        >
-                          Reset manual
-                        </button>
-                      )}
-                    </div>
+                    <p className="text-xs text-[#526066] tabular-nums">
+                      {formatStockQty(row.qtyConsumed)} {row.unit} · {formatAmount(row.costPerUnit)}/unit
+                    </p>
                   </div>
                   <span className={`font-bold shrink-0 tabular-nums ${row.costConsumed > 0 ? 'text-red-700' : 'text-emerald-800'}`}>
                     {formatAmount(row.costConsumed)}

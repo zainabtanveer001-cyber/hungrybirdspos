@@ -3,10 +3,7 @@ import { Download, Plus, Search, Trash2 } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import {
-  clearIngredientShiftDelta,
-  formatStockQty,
   getLowStockThreshold,
-  getShiftStockDeltas,
   newInventoryId,
   normalizeQuantity,
   setLowStockThreshold,
@@ -25,7 +22,6 @@ export function InventoryModal({ onClose, notify }: {
 }) {
   const items = useLive(() => db.inventory.toArray(), []) ?? [];
   const savedThreshold = useLive(() => getLowStockThreshold(), []) ?? 5;
-  const shiftDeltas = useLive(() => getShiftStockDeltas(), []) ?? {};
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState(BLANK);
   const [editing, setEditing] = useState<Record<string, Partial<InventoryItem>>>({});
@@ -191,10 +187,6 @@ export function InventoryModal({ onClose, notify }: {
           </button>
         </div>
 
-        <p className="text-[11px] text-gray-500 px-1">
-          Editing <strong>Stock on hand</strong> updates your shelf count without adding shift wastage. Use <strong>Live Stock</strong> to log manual usage/wastage.
-        </p>
-
         {filtered.length === 0 ? (
           <p className="text-gray-400 text-xs text-center py-6">
             {search.trim() ? `No ingredients match "${search.trim()}".` : 'No raw inventory found.'}
@@ -204,7 +196,6 @@ export function InventoryModal({ onClose, notify }: {
             {filtered.map((item) => {
               const patch = editing[item.id] || {};
               const low = Number(item.stock) <= savedThreshold;
-              const manualDelta = Math.max(0, Number(shiftDeltas[item.id]) || 0);
               const field = (key: keyof InventoryItem, labelText: string, type = 'text', step?: string) => (
                 <label className="block min-w-0">
                   <span className="block text-[10px] font-bold text-gray-500 mb-0.5">{labelText}</span>
@@ -221,53 +212,33 @@ export function InventoryModal({ onClose, notify }: {
                 </label>
               );
               return (
-                <div key={item.id} className="p-3 bg-white rounded-xl border border-gray-200 shadow-sm space-y-2">
-                  <div className="flex flex-col sm:flex-row sm:items-end gap-2">
-                    <div className="flex-1 min-w-0 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {field('name', 'Name')}
-                      {field('stock', 'Stock on hand', 'number', 'any')}
-                      {field('unit', 'Unit')}
-                      {field('cost', 'Cost / unit', 'number', 'any')}
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className={`text-[10px] font-bold ${low ? 'text-red-600' : 'text-gray-400'}`}>
-                        {low ? 'LOW' : formatAmount((Number(item.stock) || 0) * (Number(item.cost) || 0))}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => save(item)}
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
-                      >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => remove(item)}
-                        aria-label={`Delete ${item.name}`}
-                        className="bg-red-50 hover:bg-red-100 text-red-600 px-2 py-1.5 rounded-lg"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden />
-                      </button>
-                    </div>
+                <div key={item.id} className="p-3 bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col sm:flex-row sm:items-end gap-2">
+                  <div className="flex-1 min-w-0 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {field('name', 'Name')}
+                    {field('stock', 'Stock on hand', 'number', 'any')}
+                    {field('unit', 'Unit')}
+                    {field('cost', 'Cost / unit', 'number', 'any')}
                   </div>
-                  {manualDelta > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-[11px] text-amber-900">
-                      <span className="tabular-nums">
-                        Manual shift usage recorded: <strong>{formatStockQty(manualDelta)} {item.unit}</strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await clearIngredientShiftDelta(item.id);
-                          notify(`Cleared manual shift usage for ${item.name}.`);
-                        }}
-                        aria-label={`Reset manual shift usage for ${item.name}`}
-                        className="px-2 py-0.5 rounded bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold transition"
-                      >
-                        Reset
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className={`text-[10px] font-bold ${low ? 'text-red-600' : 'text-gray-400'}`}>
+                      {low ? 'LOW' : formatAmount((Number(item.stock) || 0) * (Number(item.cost) || 0))}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => save(item)}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => remove(item)}
+                      aria-label={`Delete ${item.name}`}
+                      className="bg-red-50 hover:bg-red-100 text-red-600 px-2 py-1.5 rounded-lg"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden />
+                    </button>
+                  </div>
                 </div>
               );
             })}

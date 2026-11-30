@@ -119,7 +119,6 @@ export async function adjustStock(item: InventoryItem, delta: number, user: stri
   const actualChange = roundStockQty(updated - prevStock);
   if (actualChange === 0) return;
   await db.inventory.update(item.id, { stock: updated });
-  await recordShiftStockDelta(item.id, actualChange);
   pushInventory(item.id);
   const unitSuffix = item.unit ? ` ${item.unit}` : ' units';
   await logAudit(
