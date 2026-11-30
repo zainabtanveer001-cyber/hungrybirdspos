@@ -1,6 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compressImageFile, scaleImageDimensions } from '../src/lib/menu';
-import { applyStockDelta } from '../src/lib/inventory';
+import {
+  adjustStock,
+  applyStockDelta,
+  clearIngredientShiftDelta,
+  convertAdjustmentQty,
+  formatStockQty,
+  getSubUnitLabel,
+  SHIFT_STOCK_DELTAS_KEY,
+} from '../src/lib/inventory';
 import { computeSaleLiveCost, computeShiftUsage, getShiftStart } from '../src/lib/shift';
 import { db } from '../src/lib/db';
 import type { InventoryItem, Recipe, Sale } from '../src/lib/db/types';
@@ -138,5 +146,70 @@ describe('live shift inventory costing & manual stock deltas', () => {
       getSpy.mockRestore();
       putSpy.mockRestore();
     }
+  });
+});
+
+describe('sub-unit g/ml conversion, rounding, and manual shift delta reset (BUG-022)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('converts g/ml sub-units cleanly and formats 2 vs 3 decimal precision', () => {
+    expect(getSubUnitLabel('kg')).toBe('g');
+    expect(getSubUnitLabel('L')).toBe('ml');
+    expect(getSubUnitLabel('pcs')).toBeNull();
+
+    expect(convertAdjustmentQty(40, 'sub')).toBe(0.04);
+    expect(convertAdjustmentQty(0.04, 'base')).toBe(0.04);
+    expect(convertAdjustmentQty(-5, 'sub')).toBe(0);
+
+    expect(formatStockQty(0.04)).toBe('0.04');
+    expect(formatStockQty(0.045)).toBe('0.045');
+    expect(formatStockQty(5.8)).toBe('5.80');
+  });
+
+  it('deducts exact 40g (0.04 kg) via adjustStock without float drift and resets per-ingredient manual delta', async () => {
+    const settingsStore = new Map<string, string>();
+    settingsStore.set(
+      SHIFT_STOCK_DELTAS_KEY,
+      JSON.stringify({ inv_gas: 5.8, inv_oil: 1.5 }),
+    );
+    const invRow: InventoryItem = {
+      id: 'inv_gas',
+      name: 'Gas cylinder',
+      stock: 5.84,
+      unit: 'kg',
+      cost: 440,
+    };
+
+    vi.spyOn(db.settings, 'get').mockImplementation(async (key: string) =>
+      settingsStore.has(key) ? { key, value: settingsStore.get(key)! } : undefined,
+    );
+    vi.spyOn(db.settings, 'put').mockImplementation(async (row: { key: string; value: string }) => {
+      settingsStore.set(row.key, row.value);
+      return row.key;
+    });
+    vi.spyOn(db.settings, 'delete').mockImplementation(async (key: string) => {
+      settingsStore.delete(key);
+    });
+    vi.spyOn(db.inventory, 'update').mockImplementation(async (_id: string, patch: Partial<InventoryItem>) => {
+      Object.assign(invRow, patch);
+      return 1;
+    });
+    vi.spyOn(db.auditLogs, 'add').mockResolvedValue(1);
+
+    // Clear the bogus 5.80 manual consumption first; keeps other ingredients intact
+    await clearIngredientShiftDelta('inv_gas');
+    expect(JSON.parse(settingsStore.get(SHIFT_STOCK_DELTAS_KEY)!)).toEqual({ inv_oil: 1.5 });
+
+    // Now clear inv_oil too and verify empty settings key is deleted cleanly
+    await clearIngredientShiftDelta('inv_oil');
+    expect(settingsStore.has(SHIFT_STOCK_DELTAS_KEY)).toBe(false);
+
+    // Deduct 40g (-0.04 kg) from 5.84 kg -> stock becomes exact 5.80 and manual delta records exact 0.04
+    const gasDelta = convertAdjustmentQty(40, 'sub');
+    await adjustStock(invRow, -gasDelta, 'owner');
+    expect(invRow.stock).toBe(5.8);
+    expect(JSON.parse(settingsStore.get(SHIFT_STOCK_DELTAS_KEY)!)).toEqual({ inv_gas: 0.04 });
   });
 });

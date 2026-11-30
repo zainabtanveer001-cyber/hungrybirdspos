@@ -2,7 +2,13 @@ import { useState } from 'react';
 import { AlertTriangle, Boxes, Lock, Plus, Minus } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
-import { adjustStock, getLowStockThreshold } from '../lib/inventory';
+import {
+  adjustStock,
+  convertAdjustmentQty,
+  formatStockQty,
+  getLowStockThreshold,
+  getSubUnitLabel,
+} from '../lib/inventory';
 import { buildShiftReport } from '../lib/shift';
 import { formatAmount, normalizeCharge } from '../lib/format';
 import { OwnerPinModal } from './OwnerPinModal';
@@ -20,14 +26,21 @@ export function LiveStockPanel({ canManage, username, onManage }: {
 }) {
   const [unlocked, setUnlocked] = useState(false);
   const [prompting, setPrompting] = useState(false);
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [useSubUnit, setUseSubUnit] = useState<Record<string, boolean>>({});
   const items = useLive(() => db.inventory.toArray(), []);
   const threshold = useLive(() => getLowStockThreshold(), []) ?? 5;
   const shift = useLive(() => buildShiftReport(), []);
 
   const lowStock = (items ?? []).filter((i) => Number(i.stock) <= threshold);
 
-  async function bump(item: InventoryItem, delta: number) {
-    await adjustStock(item, delta, username);
+  async function adjustBy(item: InventoryItem, sign: 1 | -1) {
+    const subUnit = getSubUnitLabel(item.unit);
+    const useSub = Boolean(subUnit && useSubUnit[item.id]);
+    const raw = parseFloat(amounts[item.id] ?? '1');
+    const magnitude = convertAdjustmentQty(raw, useSub ? 'sub' : 'base');
+    if (magnitude <= 0) return;
+    await adjustStock(item, sign * magnitude, username);
   }
 
   return (
@@ -102,7 +115,12 @@ export function LiveStockPanel({ canManage, username, onManage }: {
               {!items?.length ? (
                 <p className="text-[#616f75] text-center py-3">No raw inventory found.</p>
               ) : (
-                items.map((item) => (
+                items.map((item) => {
+                  const subUnit = getSubUnitLabel(item.unit);
+                  const subActive = Boolean(subUnit && useSubUnit[item.id]);
+                  const activeUnitLabel = subActive ? subUnit! : (item.unit || 'unit');
+                  const rawAmount = amounts[item.id] ?? '1';
+                  return (
                   <div key={item.id} className="p-2.5 bg-[#f8fafd] rounded-[10px] border border-[#e0edff]">
                     <div className="flex justify-between items-center gap-2">
                       <div className="min-w-0">
@@ -112,29 +130,61 @@ export function LiveStockPanel({ canManage, username, onManage }: {
                         </p>
                       </div>
                       <span className={`font-bold text-xs shrink-0 tabular-nums ${Number(item.stock) <= threshold ? 'text-red-700' : 'text-emerald-800'}`}>
-                        {Number(item.stock).toFixed(2)} {item.unit}
+                        {formatStockQty(Number(item.stock) || 0)} {item.unit}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 mt-2">
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={rawAmount}
+                        onChange={(e) => setAmounts((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                        aria-label={`Adjustment amount for ${item.name} in ${activeUnitLabel}`}
+                        className="w-20 h-9 px-2 text-xs font-semibold rounded-[8px] border border-[#788991] bg-white text-[#000000] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#2941e0]"
+                      />
+                      {subUnit ? (
+                        <div role="group" aria-label={`Adjustment unit for ${item.name}`} className="inline-flex rounded-[8px] border border-[#788991] overflow-hidden bg-white h-9 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setUseSubUnit((prev) => ({ ...prev, [item.id]: false }))}
+                            aria-pressed={!subActive}
+                            className={`px-2 text-[11px] font-semibold transition ${!subActive ? 'bg-[#2941e0] text-white' : 'text-[#273238] hover:bg-[#eff6ff]'}`}
+                          >
+                            {item.unit}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setUseSubUnit((prev) => ({ ...prev, [item.id]: true }))}
+                            aria-pressed={subActive}
+                            className={`px-2 text-[11px] font-semibold transition ${subActive ? 'bg-[#2941e0] text-white' : 'text-[#273238] hover:bg-[#eff6ff]'}`}
+                          >
+                            {subUnit}
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-medium text-[#526066] px-1">{activeUnitLabel}</span>
+                      )}
                       <button
                         type="button"
-                        onClick={() => bump(item, 1)}
-                        aria-label={`Add 1 ${item.unit} of ${item.name}`}
-                        className="bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-semibold px-3 min-h-10 rounded-[8px] hover:bg-emerald-100 flex items-center gap-1 transition"
+                        onClick={() => void adjustBy(item, 1)}
+                        aria-label={`Add ${rawAmount || 0} ${activeUnitLabel} of ${item.name}`}
+                        className="bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-semibold px-2.5 h-9 rounded-[8px] hover:bg-emerald-100 flex items-center gap-1 transition"
                       >
-                        <Plus className="w-3.5 h-3.5" aria-hidden />1
+                        <Plus className="w-3.5 h-3.5" aria-hidden /> Add
                       </button>
                       <button
                         type="button"
-                        onClick={() => bump(item, -1)}
-                        aria-label={`Subtract 1 ${item.unit} of ${item.name}`}
-                        className="bg-red-50 border border-red-300 text-red-700 text-xs font-semibold px-3 min-h-10 rounded-[8px] hover:bg-red-100 flex items-center gap-1 transition"
+                        onClick={() => void adjustBy(item, -1)}
+                        aria-label={`Deduct ${rawAmount || 0} ${activeUnitLabel} of ${item.name}`}
+                        className="bg-red-50 border border-red-300 text-red-700 text-xs font-semibold px-2.5 h-9 rounded-[8px] hover:bg-red-100 flex items-center gap-1 transition"
                       >
-                        <Minus className="w-3.5 h-3.5" aria-hidden />1
+                        <Minus className="w-3.5 h-3.5" aria-hidden /> Use
                       </button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

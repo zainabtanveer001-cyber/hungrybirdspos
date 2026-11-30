@@ -2,7 +2,15 @@ import { useMemo, useState } from 'react';
 import { Download, Plus, Search, Trash2 } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
-import { getLowStockThreshold, newInventoryId, normalizeQuantity, recordShiftStockDelta, setLowStockThreshold } from '../lib/inventory';
+import {
+  clearIngredientShiftDelta,
+  formatStockQty,
+  getLowStockThreshold,
+  getShiftStockDeltas,
+  newInventoryId,
+  normalizeQuantity,
+  setLowStockThreshold,
+} from '../lib/inventory';
 import { pushInventory } from '../lib/sync';
 import { formatAmount } from '../lib/format';
 import { downloadCsv, datedFilename } from '../lib/export';
@@ -17,6 +25,7 @@ export function InventoryModal({ onClose, notify }: {
 }) {
   const items = useLive(() => db.inventory.toArray(), []) ?? [];
   const savedThreshold = useLive(() => getLowStockThreshold(), []) ?? 5;
+  const shiftDeltas = useLive(() => getShiftStockDeltas(), []) ?? {};
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState(BLANK);
   const [editing, setEditing] = useState<Record<string, Partial<InventoryItem>>>({});
@@ -67,12 +76,12 @@ export function InventoryModal({ onClose, notify }: {
       notify('Cost must be a non-negative number.');
       return;
     }
-    const prevStock = Number(item.stock) || 0;
-    const stockChange = stock - prevStock;
-    await db.inventory.update(item.id, { name, stock, unit: (patch.unit ?? item.unit).trim() || 'pcs', cost });
-    if (stockChange !== 0) {
-      await recordShiftStockDelta(item.id, stockChange);
-    }
+    await db.inventory.update(item.id, {
+      name,
+      stock,
+      unit: (patch.unit ?? item.unit).trim() || 'pcs',
+      cost,
+    });
     pushInventory(item.id);
     setEditing((current) => {
       const next = { ...current };
@@ -127,7 +136,7 @@ export function InventoryModal({ onClose, notify }: {
                 key={field}
                 type={field === 'stock' || field === 'cost' ? 'number' : 'text'}
                 min={field === 'stock' || field === 'cost' ? 0 : undefined}
-                step={field === 'stock' || field === 'cost' ? '0.01' : undefined}
+                step={field === 'stock' || field === 'cost' ? 'any' : undefined}
                 value={draft[field]}
                 onChange={(e) => setDraft((d) => ({ ...d, [field]: e.target.value }))}
                 onKeyDown={(e) => e.key === 'Enter' && add()}
@@ -182,6 +191,10 @@ export function InventoryModal({ onClose, notify }: {
           </button>
         </div>
 
+        <p className="text-[11px] text-gray-500 px-1">
+          Editing <strong>Stock on hand</strong> updates your shelf count without adding shift wastage. Use <strong>Live Stock</strong> to log manual usage/wastage.
+        </p>
+
         {filtered.length === 0 ? (
           <p className="text-gray-400 text-xs text-center py-6">
             {search.trim() ? `No ingredients match "${search.trim()}".` : 'No raw inventory found.'}
@@ -191,46 +204,70 @@ export function InventoryModal({ onClose, notify }: {
             {filtered.map((item) => {
               const patch = editing[item.id] || {};
               const low = Number(item.stock) <= savedThreshold;
-              const field = (key: keyof InventoryItem, type = 'text', step?: string) => (
-                <input
-                  type={type}
-                  step={step}
-                  min={type === 'number' ? 0 : undefined}
-                  value={String(patch[key] ?? item[key] ?? '')}
-                  onChange={(e) => setEditing((current) => ({ ...current, [item.id]: { ...current[item.id], [key]: e.target.value } }))}
-                  onKeyDown={(e) => e.key === 'Enter' && save(item)}
-                  aria-label={`${item.name} ${key}`}
-                  className="p-1.5 text-xs ring-1 ring-gray-200 rounded-lg bg-white w-full min-w-0 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
+              const manualDelta = Math.max(0, Number(shiftDeltas[item.id]) || 0);
+              const field = (key: keyof InventoryItem, labelText: string, type = 'text', step?: string) => (
+                <label className="block min-w-0">
+                  <span className="block text-[10px] font-bold text-gray-500 mb-0.5">{labelText}</span>
+                  <input
+                    type={type}
+                    step={step}
+                    min={type === 'number' ? 0 : undefined}
+                    value={String(patch[key] ?? item[key] ?? '')}
+                    onChange={(e) => setEditing((current) => ({ ...current, [item.id]: { ...current[item.id], [key]: e.target.value } }))}
+                    onKeyDown={(e) => e.key === 'Enter' && save(item)}
+                    aria-label={`${item.name} ${key}`}
+                    className="p-1.5 text-xs ring-1 ring-gray-200 rounded-lg bg-white w-full min-w-0 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </label>
               );
               return (
-                <div key={item.id} className="p-3 bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col sm:flex-row sm:items-center gap-2">
-                  <div className="flex-1 min-w-0 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {field('name')}
-                    {field('stock', 'number', '0.01')}
-                    {field('unit')}
-                    {field('cost', 'number', '0.01')}
+                <div key={item.id} className="p-3 bg-white rounded-xl border border-gray-200 shadow-sm space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                    <div className="flex-1 min-w-0 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {field('name', 'Name')}
+                      {field('stock', 'Stock on hand', 'number', 'any')}
+                      {field('unit', 'Unit')}
+                      {field('cost', 'Cost / unit', 'number', 'any')}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className={`text-[10px] font-bold ${low ? 'text-red-600' : 'text-gray-400'}`}>
+                        {low ? 'LOW' : formatAmount((Number(item.stock) || 0) * (Number(item.cost) || 0))}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => save(item)}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => remove(item)}
+                        aria-label={`Delete ${item.name}`}
+                        className="bg-red-50 hover:bg-red-100 text-red-600 px-2 py-1.5 rounded-lg"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className={`text-[10px] font-bold ${low ? 'text-red-600' : 'text-gray-400'}`}>
-                      {low ? 'LOW' : formatAmount((Number(item.stock) || 0) * (Number(item.cost) || 0))}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => save(item)}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => remove(item)}
-                      aria-label={`Delete ${item.name}`}
-                      className="bg-red-50 hover:bg-red-100 text-red-600 px-2 py-1.5 rounded-lg"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden />
-                    </button>
-                  </div>
+                  {manualDelta > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-[11px] text-amber-900">
+                      <span className="tabular-nums">
+                        Manual shift usage recorded: <strong>{formatStockQty(manualDelta)} {item.unit}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await clearIngredientShiftDelta(item.id);
+                          notify(`Cleared manual shift usage for ${item.name}.`);
+                        }}
+                        aria-label={`Reset manual shift usage for ${item.name}`}
+                        className="px-2 py-0.5 rounded bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold transition"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}

@@ -7,6 +7,34 @@ const THRESHOLD_KEY = 'lowStockThreshold';
 const DEFAULT_THRESHOLD = 5;
 export const SHIFT_STOCK_DELTAS_KEY = 'shiftStockDeltas';
 
+export function roundStockQty(value: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 10000) / 10000;
+}
+
+/** Formats stock/usage quantities to 2 decimals, or 3 decimals when sub-unit (1 g / 1 ml) precision is present. */
+export function formatStockQty(value: number): string {
+  const rounded = roundStockQty(value);
+  const thousandths = Math.round(Math.abs(rounded) * 1000) % 10;
+  return thousandths !== 0 ? rounded.toFixed(3) : rounded.toFixed(2);
+}
+
+/** Returns `'g'` for kg-based units or `'ml'` for liter-based units so staff can enter small amounts without decimals. */
+export function getSubUnitLabel(unit: string): 'g' | 'ml' | null {
+  const clean = String(unit || '').trim();
+  if (/^(kg|kgs|kilogram|kilograms)$/i.test(clean)) return 'g';
+  if (/^(l|lt|ltr|liter|liters|litre|litres)$/i.test(clean)) return 'ml';
+  return null;
+}
+
+/** Converts an entered stock adjustment to the ingredient's stored base unit (`g -> kg` or `ml -> L`). */
+export function convertAdjustmentQty(amount: number, inputUnit: 'base' | 'sub'): number {
+  const clean = Number(amount);
+  if (!Number.isFinite(clean) || clean <= 0) return 0;
+  return roundStockQty(inputUnit === 'sub' ? clean / 1000 : clean);
+}
+
 /**
  * Pure helper: updates the active shift's net manual stock reduction map when an
  * ingredient's stock changes by `stockChange` (`newStock - oldStock`) outside of a sale.
@@ -51,6 +79,20 @@ export async function clearShiftStockDeltas(): Promise<void> {
   await db.settings.delete(SHIFT_STOCK_DELTAS_KEY);
 }
 
+/** Clears an accidental or stale manual shift consumption delta for one ingredient without altering shelf stock. */
+export async function clearIngredientShiftDelta(inventoryId: string): Promise<void> {
+  if (!inventoryId) return;
+  const current = await getShiftStockDeltas();
+  if (!(inventoryId in current)) return;
+  const updated = { ...current };
+  delete updated[inventoryId];
+  if (Object.keys(updated).length === 0) {
+    await db.settings.delete(SHIFT_STOCK_DELTAS_KEY);
+  } else {
+    await db.settings.put({ key: SHIFT_STOCK_DELTAS_KEY, value: JSON.stringify(updated) });
+  }
+}
+
 export async function getLowStockThreshold(): Promise<number> {
   const stored = await db.settings.get(THRESHOLD_KEY);
   const value = stored ? Number(stored.value) : DEFAULT_THRESHOLD;
@@ -72,11 +114,17 @@ export function normalizeQuantity(value: string | number): number | null {
 }
 
 export async function adjustStock(item: InventoryItem, delta: number, user: string): Promise<void> {
-  const prevStock = Number(item.stock) || 0;
-  const updated = Math.max(0, prevStock + delta);
-  const actualChange = updated - prevStock;
+  const prevStock = roundStockQty(Number(item.stock) || 0);
+  const updated = roundStockQty(Math.max(0, prevStock + delta));
+  const actualChange = roundStockQty(updated - prevStock);
+  if (actualChange === 0) return;
   await db.inventory.update(item.id, { stock: updated });
   await recordShiftStockDelta(item.id, actualChange);
   pushInventory(item.id);
-  await logAudit('STOCK_ADJUST', `${delta > 0 ? 'Added' : 'Removed'} ${Math.abs(delta)} units of "${item.name}" (now ${updated})`, user);
+  const unitSuffix = item.unit ? ` ${item.unit}` : ' units';
+  await logAudit(
+    'STOCK_ADJUST',
+    `${actualChange > 0 ? 'Added' : 'Removed'} ${Math.abs(actualChange)}${unitSuffix} of "${item.name}" (now ${updated})`,
+    user,
+  );
 }

@@ -196,6 +196,7 @@ export async function setOpeningCash(amount: number): Promise<number> {
 }
 
 export interface IngredientUsage {
+  inventoryId: string;
   name: string;
   unit: string;
   recipeQty: number;
@@ -251,6 +252,7 @@ export function computeShiftUsage(
     if (existing) return existing;
     const item = inventoryById.get(inventoryId);
     const row: IngredientUsage = {
+      inventoryId,
       name: item?.name || inventoryId,
       unit: item?.unit || '',
       recipeQty: 0,

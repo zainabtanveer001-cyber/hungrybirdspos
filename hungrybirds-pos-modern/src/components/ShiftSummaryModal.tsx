@@ -5,6 +5,7 @@ import {
   computeDrawerVariance,
   getClosedShiftReports,
 } from '../lib/shift';
+import { clearIngredientShiftDelta, formatStockQty } from '../lib/inventory';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { Modal } from './Modal';
@@ -206,16 +207,31 @@ export function ShiftSummaryModal({
           ) : (
             <ul className="space-y-1.5 max-h-40 overflow-y-auto custom-scrollbar pr-1">
               {report.ingredients.map((row) => (
-                <li key={row.name} className="p-2.5 bg-white border border-[#e0edff] rounded-[10px] flex justify-between items-center text-xs">
+                <li key={row.inventoryId} className="p-2.5 bg-white border border-[#e0edff] rounded-[10px] flex justify-between items-center gap-2 text-xs">
                   <div className="min-w-0">
                     <p className="font-semibold text-[#000000] truncate">{row.name}</p>
-                    <p className="text-xs text-[#526066] tabular-nums">
-                      {row.qtyConsumed.toFixed(2)} {row.unit}
-                      {row.manualQty > 0
-                        ? ` (recipe ${row.recipeQty.toFixed(2)}, manual ${row.manualQty.toFixed(2)})`
-                        : ''}{' '}
-                      · {formatAmount(row.costPerUnit)}/unit
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#526066] tabular-nums">
+                      <span>
+                        {formatStockQty(row.qtyConsumed)} {row.unit}
+                        {row.manualQty > 0
+                          ? ` (recipe ${formatStockQty(row.recipeQty)}, manual ${formatStockQty(row.manualQty)})`
+                          : ''}{' '}
+                        · {formatAmount(row.costPerUnit)}/unit
+                      </span>
+                      {row.manualQty > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await clearIngredientShiftDelta(row.inventoryId);
+                            notify(`Cleared manual shift usage for ${row.name}.`);
+                          }}
+                          aria-label={`Reset manual usage for ${row.name}`}
+                          className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-semibold transition"
+                        >
+                          Reset manual
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <span className={`font-bold shrink-0 tabular-nums ${row.costConsumed > 0 ? 'text-red-700' : 'text-emerald-800'}`}>
                     {formatAmount(row.costConsumed)}

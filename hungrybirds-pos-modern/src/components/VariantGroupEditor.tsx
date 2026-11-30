@@ -55,7 +55,7 @@ export function RecipeRows({
           <input
             type="number"
             min={0}
-            step="0.01"
+            step="any"
             value={row.qtyRequired}
             onChange={(e) => update(index, { qtyRequired: e.target.value })}
             placeholder="Qty"
