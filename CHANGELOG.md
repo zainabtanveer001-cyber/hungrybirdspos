@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-07] Fixed-Rupee (`Rs`) Cart Discount Alongside Percentage (`%`) (Slice 35)
+- **Fixed-Rupee Discount Calculation & Persistence (`src/lib/cart.ts`, `src/lib/held.ts`, `src/lib/onlineOrders.ts`, `src/App.tsx`):** Extended `CartCharges` with optional `discountType` (`'percent' | 'fixed'`) and `discountFixedAmount`, capped flat `Rs` discounts to non-deal `discountableSubtotal`, added `switchDiscountMode()`, `storedDiscountPercent()`, and `restoreDiscountFields()` so checkout, Held Orders, Re-opened Sales, and website `OnlineOrder` imports preserve flat `Rs` discounts cleanly without schema changes.
+- **Cart Toggle, Receipts & History Display (`src/components/CartPanel.tsx`, `src/lib/receipt.ts`, `src/components/SalesHistoryModal.tsx`):** Added an accessible `[ % | Rs ]` toggle next to the Cart discount field with Deals-exclusion messaging and clean `Saved:` formatting; updated ESC/POS, HTML print, and WhatsApp plain-text receipts (`discountRowLabel()`) plus `SalesHistoryModal` discount badges so fixed-rupee discounts display cleanly without `(0%)`.
+
 ## [2026-12-07] Direct Customer WhatsApp Chat Bill Sharing (Slice 34)
 - **Direct WhatsApp Chat Routing (`src/lib/receipt.ts`):** Added `formatWhatsAppPhone()`, `getSaleSharePhone()`, and `buildWhatsAppShareUrl()` to normalize local (`0300...`, `300...`, `+92 0300...`, `0092...`, dashed/spaced) and international customer numbers into WhatsApp `api.whatsapp.com/send?phone=...` links; updated `shareReceipt()` to open the customer's direct WhatsApp chat whenever a phone number was recorded on the bill (`deliveryInfo?.phone` or `customer?.phone`), falling back to native share / contact picker only when no phone was provided.
 - **Quick Share in Recent Sales & Sales History (`src/App.tsx`, `src/components/SalesHistoryModal.tsx`):** Added a 1-tap `Share` button next to `Reprint` inside `Recent Sales` on the main POS screen, added direct-number tooltips, and recorded the recipient WhatsApp number in `RECEIPT_SHARED` audit logs.

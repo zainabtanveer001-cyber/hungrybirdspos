@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 34 (Direct Customer WhatsApp Chat Bill Sharing)
+- **Current Phase:** Phase 3 Complete — Slice 35 (Fixed-Rupee `Rs` Cart Discount Alongside `%`)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-07
 
@@ -98,9 +98,13 @@
   - **Phone Normalization & Direct Chat Routing (`src/lib/receipt.ts`):** Added `formatWhatsAppPhone()` (converting `0300...`, `300...`, `+92 0300...`, `0092...`, dashed/spaced local, and international `+...` numbers into digits-only E.164 with Pakistan `92` default), `getSaleSharePhone()` (reading `deliveryInfo?.phone` or `customer?.phone`), and `buildWhatsAppShareUrl()`. Updated `shareReceipt()` to open `https://api.whatsapp.com/send?phone=...&text=...` directly whenever a valid customer phone is attached to the bill, falling back to `navigator.share` / generic WhatsApp picker only for anonymous walk-in bills.
   - **POS & Sales History Share Triggers (`src/App.tsx`, `src/components/SalesHistoryModal.tsx`):** Added a 1-tap emerald `Share` button beside `Reprint` in `Recent Sales` on the main POS view and updated tooltips and `RECEIPT_SHARED` audit logs across both `Recent Sales` and `Sales History` to show the targeted customer WhatsApp number.
   - Added 3 regression tests in `tests/receipt.test.ts` (phone normalization, direct URL construction, and skipping OS share sheet when customer phone is present).
+- **Slice 35 — Fixed-Rupee (`Rs`) Cart Discount Alongside Percentage (`%`):**
+  - **Discount Mode Logic & Persistence (`src/lib/cart.ts`, `src/lib/held.ts`, `src/lib/onlineOrders.ts`, `src/App.tsx`):** Added `DiscountType` (`'percent' | 'fixed'`), optional `discountType`/`discountFixedAmount` on `CartCharges`, flat-rupee clamping against non-deal `discountableSubtotal` in `calculateCartTotals()`, smooth mode conversion (`switchDiscountMode()`), and lossless round-tripping across checkout, `holdOrder`/`readHeldOrder`, `SalesHistoryModal.onReopen` (`storedDiscountPercent()`, `restoreDiscountFields()`), and website `OnlineOrder` imports (`deriveOnlineOrderCharges()`).
+  - **Cart UI, Receipts & Sales History (`src/components/CartPanel.tsx`, `src/lib/receipt.ts`, `src/components/SalesHistoryModal.tsx`):** Added an accessible `[ % | Rs ]` toggle next to the Cart discount field with clean `Saved:` and Deals-exclusion banners; updated ESC/POS, HTML print, and WhatsApp plain-text receipts (`discountRowLabel()`) plus `SalesHistoryModal` badges so fixed-rupee discounts display cleanly without `(0%)`.
+  - Added 5 unit and SSR test cases across `tests/cart.test.ts`, `tests/cartPanel.test.tsx`, `tests/receipt.test.ts`, `tests/onlineOrders.test.ts`, and `tests/salesIntegrity.test.ts`.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **180 passed (180)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **185 passed (185)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
@@ -116,7 +120,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 180 Vitest unit & regression tests
+npm test          # Run 185 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
