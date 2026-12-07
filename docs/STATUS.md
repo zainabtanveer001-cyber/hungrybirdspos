@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 37 (Customer Name & Phone on KOT Tickets)
+- **Current Phase:** Phase 3 Complete — Slice 38 (Larger & Bolder `TOTAL AMOUNT` Receipt Typography)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-07
+- **Last Updated:** 2026-12-08
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -109,9 +109,12 @@
   - **Thermal & HTML KOT (`src/lib/receipt.ts`):** Added `resolveSaleCustomer()` merging `deliveryInfo` and `customer` across ESC/POS, HTML print, and WhatsApp bills; updated ESC/POS (`generateEscPosReceipt`) and HTML (`receiptDocument`) `KITCHEN ORDER (KOT)` sections to print `Customer: ...` and `Phone: ...` right below `By: ...` whenever recorded (including delivery, takeaway, and dine-in orders) while preserving bold-only thermal output and zero `\u00a0`.
   - **Checkout, KDS & Live Preview (`src/App.tsx`, `src/components/KitchenDisplayModal.tsx`, `src/components/PrinterSettingsModal.tsx`):** Preserved name-only customer details on checkout in `App.tsx`, displayed customer name/phone on Kitchen Display System (KDS) cards and manual `printKot()` thermal tickets, and showed customer name/phone in the Live Thermal Receipt Preview KOT block.
   - Added 1 unit test suite in `tests/receipt.test.ts` verifying KOT customer name/phone output across delivery (`deliveryInfo`), name-only takeaway (`customer`), and anonymous walk-in bills.
+- **Slice 38 — Larger & Bolder `TOTAL AMOUNT` Font on Receipts:**
+  - **Thermal ESC/POS, HTML Print & Preview (`src/lib/receipt.ts`, `src/components/PrinterSettingsModal.tsx`):** Upgraded ESC/POS `TOTAL AMOUNT` and rupee total to double-width + double-height bold (`setSize(1, 1)` / `GS ! 0x11` with automatic centered 2-line fallback on narrow paper or multi-digit totals); styled HTML/System Printer `.grand-bar` and `.grand-amt` with larger ultra-bold sans-serif typography (`font-weight: 900`, `1.25em`/`1.12em` + `1.2em` amount) and enlarged the Live Thermal Receipt Preview total row (`text-sm`/`text-base font-black`).
+  - Added unit test assertions in `tests/receipt.test.ts` verifying `GS ! 0x11`, bold-only ESC/POS bytes, and larger HTML grand-total typography across 80mm/58mm paper widths.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **188 passed (188)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **189 passed (189)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
@@ -127,7 +130,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 188 Vitest unit & regression tests
+npm test          # Run 189 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173

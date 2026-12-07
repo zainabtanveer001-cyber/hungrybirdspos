@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-08] Larger & Bolder `TOTAL AMOUNT` Font on Receipts (Slice 38)
+- **Thermal ESC/POS, HTML Print & Preview (`src/lib/receipt.ts`, `src/components/PrinterSettingsModal.tsx`):** Upgraded the final `TOTAL AMOUNT` and rupee total on ESC/POS thermal bills to bold double-width + double-height (`setSize(1, 1)` / `GS ! 0x11` with clean wrapping fallback on 58mm/4+ digits); strengthened HTML/System Printer `.grand-bar` & `.grand-amt` to large ultra-bold sans-serif (`font-weight: 900`, `1.25em`/`1.12em` + `1.2em` amount) and enlarged the Live Thermal Receipt Preview total bar (`text-sm` / `text-base font-black`).
+
 ## [2026-12-07] Customer Name & Phone on KOT Tickets (Slice 37)
 - **Thermal & HTML KOT (`src/lib/receipt.ts`):** Added `resolveSaleCustomer()` merging `deliveryInfo` and `customer`, and printed `Customer: ...` / `Phone: ...` cleanly inside both ESC/POS (`generateEscPosReceipt`) and HTML (`receiptDocument`) `KITCHEN ORDER (KOT)` blocks for delivery, takeaway, and dine-in bills (omitted when empty).
 - **KDS Cards, KDS Print & Checkout Preservation (`src/App.tsx`, `src/components/KitchenDisplayModal.tsx`, `src/components/PrinterSettingsModal.tsx`):** Saved name-only customers on checkout (`App.tsx`) so takeaway/dine-in names reach KOT without requiring a phone; added customer name/phone to KDS cards and standalone `printKot()` slips as well as Live Thermal Receipt Preview.
