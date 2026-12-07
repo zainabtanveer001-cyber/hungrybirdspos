@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 35 (Fixed-Rupee `Rs` Cart Discount Alongside `%`)
+- **Current Phase:** Phase 3 Complete — Slice 36 (Branded Structured WhatsApp Receipt Messaging)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-07
 
@@ -102,9 +102,12 @@
   - **Discount Mode Logic & Persistence (`src/lib/cart.ts`, `src/lib/held.ts`, `src/lib/onlineOrders.ts`, `src/App.tsx`):** Added `DiscountType` (`'percent' | 'fixed'`), optional `discountType`/`discountFixedAmount` on `CartCharges`, flat-rupee clamping against non-deal `discountableSubtotal` in `calculateCartTotals()`, smooth mode conversion (`switchDiscountMode()`), and lossless round-tripping across checkout, `holdOrder`/`readHeldOrder`, `SalesHistoryModal.onReopen` (`storedDiscountPercent()`, `restoreDiscountFields()`), and website `OnlineOrder` imports (`deriveOnlineOrderCharges()`).
   - **Cart UI, Receipts & Sales History (`src/components/CartPanel.tsx`, `src/lib/receipt.ts`, `src/components/SalesHistoryModal.tsx`):** Added an accessible `[ % | Rs ]` toggle next to the Cart discount field with clean `Saved:` and Deals-exclusion banners; updated ESC/POS, HTML print, and WhatsApp plain-text receipts (`discountRowLabel()`) plus `SalesHistoryModal` badges so fixed-rupee discounts display cleanly without `(0%)`.
   - Added 5 unit and SSR test cases across `tests/cart.test.ts`, `tests/cartPanel.test.tsx`, `tests/receipt.test.ts`, `tests/onlineOrders.test.ts`, and `tests/salesIntegrity.test.ts`.
+- **Slice 36 — Branded Structured WhatsApp Receipt Messaging:**
+  - **Formatted WhatsApp Invoice (`src/lib/receipt.ts`):** Upgraded `receiptText()` (used by `buildWhatsAppShareUrl()` and `shareReceipt()`) into a scannable WhatsApp-formatted bill using `resolveReceiptProfile()` with bold brand/tagline header, divider rules, `#HBR-` bill number, order-type badge, 12-hour timestamp, delivery/customer bullet block (`deliveryInfo` with `customer` fallback), numbered item lines (deduplicated modifiers, Deal component sub-lines, weighted qty/rate, kitchen notes), discount/loyalty/delivery/fee breakdown, bold framed `TOTAL`, smart payment summary (omits redundant `Cash Received` on exact cash; supports split tenders), `Online Payment` details, `For Delivery Contact` & store address, clickable `qrUrl` link, and italicized thank-you — strictly normalized with regular spaces (`waAmount()`) and respecting every receipt print toggle.
+  - Added 2 unit tests in `tests/receipt.test.ts` (rich invoice sections, zero NBSPs, exact vs change cash, split payments, flat `Rs` discount, and section toggles).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **185 passed (185)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **187 passed (187)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
@@ -120,7 +123,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 185 Vitest unit & regression tests
+npm test          # Run 187 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
