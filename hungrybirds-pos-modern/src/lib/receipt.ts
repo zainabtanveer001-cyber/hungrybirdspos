@@ -484,8 +484,17 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
 
     const totalLeft = 'TOTAL AMOUNT';
     const totalRight = `Rs ${formatDecimal(sale.total)}`;
-    encoder.setSize(0, 1);
-    encoder.text(formatTwoCol(totalLeft, totalRight, cols));
+    const doubleCols = Math.floor(cols / 2);
+    encoder.bold(true);
+    encoder.setSize(1, 1);
+    if (totalLeft.length + 1 + totalRight.length <= doubleCols) {
+      encoder.text(formatTwoCol(totalLeft, totalRight, doubleCols));
+    } else {
+      encoder.align('center');
+      encoder.text(totalLeft);
+      encoder.text(totalRight);
+      encoder.align('left');
+    }
     encoder.setSize(0, 0);
 
     if (sale.refundedAmount) {
@@ -1179,8 +1188,8 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
   .row span:last-child { white-space: nowrap; }
   .strong { font-weight: bold; }
   .muted { font-size: 0.88em; }
-  .grand-bar { display: flex; justify-content: space-between; align-items: center; gap: 2mm; background: #fff; color: #000; border-top: 2px solid #000; border-bottom: 2px solid #000; font-weight: 900; padding: 1.6mm 0.5mm; margin: 1.5mm 0 1mm; font-size: 1.08em; }
-  .grand-amt { font-size: 1.15em; white-space: nowrap; }
+  .grand-bar { display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; background: #fff; color: #000; border-top: 2px solid #000; border-bottom: 2px solid #000; font-family: "Arial Black", "Segoe UI", Arial, sans-serif; font-weight: 900; padding: 2mm 0.5mm; margin: 1.5mm 0 1mm; font-size: ${settings.paperWidth === '58mm' ? '1.12em' : '1.25em'}; line-height: 1.2; letter-spacing: 0.01em; }
+  .grand-amt { font-size: 1.2em; font-weight: 900; white-space: nowrap; }
   .count-row { font-size: 0.88em; font-weight: bold; }
   .paid-stamp { text-align: center; font-weight: 900; letter-spacing: 0.08em; margin-top: 1.2mm; font-size: 0.9em; }
   .acct-box { border: 1px solid #000; padding: 1.5mm 2mm; margin: 1mm 0; }

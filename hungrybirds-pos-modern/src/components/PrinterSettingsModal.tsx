@@ -909,9 +909,9 @@ function LiveReceiptPreview({
 
         {settings.printTotals && (
           <>
-            <div className="mt-2 border-y-2 border-black text-black flex justify-between items-center font-black py-1.5 text-xs">
+            <div className="mt-2 border-y-2 border-black text-black flex justify-between items-baseline font-sans font-black py-2 text-sm tracking-tight">
               <span>TOTAL AMOUNT</span>
-              <span className="tabular-nums">Rs {formatDecimal(sampleTotal)}</span>
+              <span className="tabular-nums text-base font-black">Rs {formatDecimal(sampleTotal)}</span>
             </div>
             <div className="flex justify-between text-[10px] font-bold border-b border-dashed border-black py-1 mt-0.5">
               <span>Total Items: {sampleLines.length}</span>

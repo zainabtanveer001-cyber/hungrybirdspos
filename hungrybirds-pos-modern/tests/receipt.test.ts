@@ -964,4 +964,39 @@ describe('direct customer WhatsApp bill sharing', () => {
     expect(anonKot).not.toContain('Customer:');
     expect(anonKot).not.toContain('Phone:');
   });
+
+  it('prints TOTAL AMOUNT in double-width/double-height bold ESC/POS and heavier HTML typography', () => {
+    const hasSeq = (buf: Uint8Array, seq: number[]) => {
+      for (let i = 0; i <= buf.length - seq.length; i += 1) {
+        if (seq.every((b, offset) => buf[i + offset] === b)) return true;
+      }
+      return false;
+    };
+
+    const bytes80 = generateEscPosReceipt(sale, {
+      ...settings,
+      showLogo: false,
+      printKitchenTicket: false,
+      paperWidth: '80mm',
+      qrUrl: '',
+    });
+    // GS ! 0x11 enables 2x width + 2x height alongside ESC E 1 bold
+    expect(hasSeq(bytes80, [0x1d, 0x21, 0x11])).toBe(true);
+    expect(hasSeq(bytes80, [0x1b, 0x45, 0x01])).toBe(true);
+    expect(hasSeq(bytes80, [0x1b, 0x45, 0x00])).toBe(false);
+
+    // Fits comfortably on one double-width row for smaller totals on 80mm
+    const smallSale: Sale = { ...sale, total: 880 };
+    const decodedSmall = new TextDecoder().decode(
+      generateEscPosReceipt(smallSale, { ...settings, showLogo: false, printKitchenTicket: false, paperWidth: '80mm', qrUrl: '' }),
+    );
+    expect(decodedSmall).toMatch(/TOTAL AMOUNT\s+Rs 880\.00/);
+
+    const html80 = receiptDocument(sale, { ...settings, paperWidth: '80mm' });
+    expect(html80).toMatch(/\.grand-bar \{[^}]*font-weight: 900;[^}]*font-size: 1\.25em;/);
+    expect(html80).toMatch(/\.grand-amt \{[^}]*font-size: 1\.2em;\s*font-weight: 900;/);
+
+    const html58 = receiptDocument(sale, { ...settings, paperWidth: '58mm' });
+    expect(html58).toMatch(/\.grand-bar \{[^}]*font-size: 1\.12em;/);
+  });
 });
