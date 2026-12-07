@@ -902,4 +902,66 @@ describe('direct customer WhatsApp bill sharing', () => {
     expect(minimal).not.toContain('Payments Received');
     expect(minimal).not.toContain('For Delivery Contact');
   });
+
+  it('prints customer name and phone on KOT tickets (ESC/POS & HTML) for delivery, takeaway, and dine-in orders', () => {
+    // 1. Delivery order (from deliveryInfo) appears in KOT before Customer Copy
+    const escDelivery = generateEscPosReceipt(sale, {
+      ...settings,
+      showLogo: false,
+      printKitchenTicket: true,
+      qrUrl: '',
+    });
+    const decodedDelivery = new TextDecoder().decode(escDelivery);
+    expect(decodedDelivery).not.toContain('\u00a0');
+    const escKotEnd = decodedDelivery.indexOf('Customer Copy');
+    expect(escKotEnd).toBeGreaterThan(-1);
+    const escKotSlice = decodedDelivery.slice(0, escKotEnd);
+    expect(escKotSlice).toContain('KITCHEN ORDER (KOT)');
+    expect(escKotSlice).toContain('Customer: Ayesha');
+    expect(escKotSlice).toContain('Phone: 03001234567');
+
+    // Keep thermal bold-all contract intact on KOT with customer details
+    const hasSeq = (buf: Uint8Array, seq: number[]) => {
+      for (let i = 0; i <= buf.length - seq.length; i += 1) {
+        if (seq.every((b, offset) => buf[i + offset] === b)) return true;
+      }
+      return false;
+    };
+    expect(hasSeq(escDelivery, [0x1b, 0x45, 0x01])).toBe(true);
+    expect(hasSeq(escDelivery, [0x1b, 0x45, 0x00])).toBe(false);
+
+    const htmlDelivery = receiptDocument(sale, { ...settings, printKitchenTicket: true });
+    const htmlKotSlice = htmlDelivery.slice(0, htmlDelivery.indexOf('ORDER RECEIPT'));
+    expect(htmlKotSlice).toContain('KITCHEN ORDER (KOT)');
+    expect(htmlKotSlice).toContain('Customer:</span> Ayesha');
+    expect(htmlKotSlice).toContain('Phone:</span> 03001234567');
+
+    // 2. Dine-In / Takeaway order with name-only customer (from sale.customer)
+    const takeawayNameOnly: Sale = {
+      ...sale,
+      orderType: 'TAKEAWAY',
+      deliveryInfo: undefined,
+      customer: { name: 'Hamza Tariq' },
+    };
+    const decodedTakeaway = new TextDecoder().decode(
+      generateEscPosReceipt(takeawayNameOnly, { ...settings, showLogo: false, printKitchenTicket: true, qrUrl: '' }),
+    );
+    const takeawayKot = decodedTakeaway.slice(0, decodedTakeaway.indexOf('Customer Copy'));
+    expect(takeawayKot).toContain('Customer: Hamza Tariq');
+    expect(takeawayKot).not.toContain('Phone:');
+
+    const htmlTakeaway = receiptDocument(takeawayNameOnly, { ...settings, printKitchenTicket: true });
+    const htmlTakeawayKot = htmlTakeaway.slice(0, htmlTakeaway.indexOf('ORDER RECEIPT'));
+    expect(htmlTakeawayKot).toContain('Customer:</span> Hamza Tariq');
+    expect(htmlTakeawayKot).not.toContain('Phone:');
+
+    // 3. Anonymous walk-in omits KOT customer rows completely
+    const anonSale: Sale = { ...sale, deliveryInfo: undefined, customer: undefined };
+    const decodedAnon = new TextDecoder().decode(
+      generateEscPosReceipt(anonSale, { ...settings, showLogo: false, printKitchenTicket: true, qrUrl: '' }),
+    );
+    const anonKot = decodedAnon.slice(0, decodedAnon.indexOf('Customer Copy'));
+    expect(anonKot).not.toContain('Customer:');
+    expect(anonKot).not.toContain('Phone:');
+  });
 });

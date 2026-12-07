@@ -16,6 +16,8 @@ interface KitchenTicket {
   orderType: string;
   tableNumber?: string;
   serverUser: string;
+  customerName?: string;
+  customerPhone?: string;
   timestamp: string;
   status: KitchenStatus;
   items: CartItem[];
@@ -49,6 +51,8 @@ export function KitchenDisplayModal({ onClose, notify }: {
         orderType: h.orderType,
         tableNumber: h.tableNumber,
         serverUser: h.serverUser || 'Staff',
+        customerName: h.customer?.name?.trim() || undefined,
+        customerPhone: h.customer?.phone?.trim() || undefined,
         timestamp: h.timestamp,
         status: h.kitchenStatus || 'PREPARING',
         items: h.items || [],
@@ -62,6 +66,8 @@ export function KitchenDisplayModal({ onClose, notify }: {
         orderType: s.orderType,
         tableNumber: s.tableNumber,
         serverUser: s.serverUser || 'Staff',
+        customerName: (s.deliveryInfo?.name || s.customer?.name || '').trim() || undefined,
+        customerPhone: (s.deliveryInfo?.phone || s.customer?.phone || '').trim() || undefined,
         timestamp: s.timestamp,
         status: s.kitchenStatus || 'PREPARING',
         items: s.items || [],
@@ -98,6 +104,11 @@ export function KitchenDisplayModal({ onClose, notify }: {
         `Type: ${ticket.orderType}${ticket.tableNumber ? ` · Table ${ticket.tableNumber}` : ''}`,
       );
       encoder.text(`By: ${ticket.serverUser} · ${new Date(ticket.timestamp).toLocaleTimeString()}`);
+      if (ticket.customerName || ticket.customerPhone) {
+        encoder.align('left');
+        if (ticket.customerName) encoder.text(`Customer: ${ticket.customerName}`);
+        if (ticket.customerPhone) encoder.text(`Phone: ${ticket.customerPhone}`);
+      }
       encoder.text('--------------------------------');
       encoder.align('left');
       for (const item of ticket.items) {
@@ -204,6 +215,11 @@ export function KitchenDisplayModal({ onClose, notify }: {
                         <p className="text-xs text-[#526066] mt-1">
                           Server: {ticket.serverUser} · {new Date(ticket.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </p>
+                        {(ticket.customerName || ticket.customerPhone) && (
+                          <p className="text-xs font-medium text-[#273238] mt-0.5 tabular-nums">
+                            {[ticket.customerName, ticket.customerPhone].filter(Boolean).join(' · ')}
+                          </p>
+                        )}
                       </div>
                       <span
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-[88px] text-[11px] font-bold tabular-nums shrink-0 ${

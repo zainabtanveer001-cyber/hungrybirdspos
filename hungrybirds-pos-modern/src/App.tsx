@@ -383,7 +383,8 @@ function App() {
     }
 
     const tableNumber = charges.orderType === 'DINE_IN' ? charges.tableNumber : undefined;
-
+    const saleCustomer =
+      customer.phone?.trim() || customer.name?.trim() || customer.address?.trim() ? customer : undefined;
     const persistedDiscountPercent = storedDiscountPercent(charges);
 
     try {
@@ -404,8 +405,8 @@ function App() {
         loyaltyDiscount: totals.loyaltyDiscount,
         total: totals.grandTotal,
         payments,
-        customer: customer.phone ? customer : undefined,
-        deliveryInfo: charges.orderType === 'DELIVERY' ? customer : undefined,
+        customer: saleCustomer,
+        deliveryInfo: charges.orderType === 'DELIVERY' ? saleCustomer : undefined,
         onlineOrderId: activeOnlineOrder?.cloudId ?? null,
         onlineOrderLocalId: activeOnlineOrder?.id,
       });
@@ -427,8 +428,8 @@ function App() {
         otherCharge: totals.otherCharge,
         total: totals.grandTotal,
         payments,
-        customer: customer.phone ? customer : undefined,
-        deliveryInfo: charges.orderType === 'DELIVERY' ? customer : undefined,
+        customer: saleCustomer,
+        deliveryInfo: charges.orderType === 'DELIVERY' ? saleCustomer : undefined,
         totalReceived: payments.reduce(
           (sum, p) => sum + (p.method === 'Cash' && p.cashGiven != null ? p.cashGiven : p.amount),
           0,
@@ -913,6 +914,8 @@ function App() {
                     formatAmount(line.price * line.qty),
                   ]),
                   total: totals.grandTotal,
+                  customerName: customer.name?.trim() || undefined,
+                  customerPhone: customer.phone?.trim() || undefined,
                 }
               : null
           }

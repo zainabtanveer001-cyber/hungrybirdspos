@@ -68,10 +68,18 @@ const PRINT_OPTIONS: Array<[keyof PrinterSettings, string]> = [
   ['printFooter', 'Online payment box, QR code & thank-you footer'],
 ];
 
+type PreviewOrder = {
+  title: string;
+  lines: Array<[string, string]>;
+  total: number;
+  customerName?: string;
+  customerPhone?: string;
+};
+
 export function PrinterSettingsModal({ username, notify, preview, onClose }: {
   username: string;
   notify: (message: string) => void;
-  preview: { title: string; lines: Array<[string, string]>; total: number } | null;
+  preview: PreviewOrder | null;
   onClose: () => void;
 }) {
   const [settings, setSettings] = useState<PrinterSettings | null>(null);
@@ -791,7 +799,7 @@ function LiveReceiptPreview({
 }: {
   settings: PrinterSettings;
   username: string;
-  preview: { title: string; lines: Array<[string, string]>; total: number } | null;
+  preview: PreviewOrder | null;
   previewTime: number;
 }) {
   const profile = resolveReceiptProfile(settings);
@@ -805,6 +813,8 @@ function LiveReceiptPreview({
       ];
   const sampleTotal = preview?.total ?? 1990;
   const sampleBadge = preview ? preview.title.toUpperCase() : 'DINE IN - TABLE T4';
+  const previewCustomerName = preview ? preview.customerName : 'Ayesha';
+  const previewCustomerPhone = preview ? preview.customerPhone : '0300-1234567';
 
   return (
     <section className="p-3.5 rounded-2xl border border-dashed border-[#788991] bg-[#f8fafd]">
@@ -822,6 +832,12 @@ function LiveReceiptPreview({
             <div className="text-center text-[10px]">
               Bill #HBR-42 · Server: {username}
             </div>
+            {(previewCustomerName || previewCustomerPhone) && (
+              <div className="text-[10px] border-t border-dashed border-black mt-1 pt-1">
+                {previewCustomerName && <div>Customer: {previewCustomerName}</div>}
+                {previewCustomerPhone && <div>Phone: {previewCustomerPhone}</div>}
+              </div>
+            )}
             <div className="border-t-2 border-black my-1.5" />
             <div className="font-bold text-xs">2x Crispy Zinger Burger</div>
             <div className="text-[10px] pl-3">+ Extra Cheese, Extra Jalapenos</div>

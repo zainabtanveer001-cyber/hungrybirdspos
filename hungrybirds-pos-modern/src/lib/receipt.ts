@@ -193,6 +193,16 @@ function formatWhatsAppOrderType(orderType: Sale['orderType'], tableNumber?: str
   return tableNumber ? `🍽️ *Dine In · Table ${tableNumber}*` : '🍽️ *Dine In · Counter*';
 }
 
+function resolveSaleCustomer(
+  sale: Pick<Sale, 'customer' | 'deliveryInfo'>,
+): { name: string; phone: string; address: string } | null {
+  const name = (sale.deliveryInfo?.name || sale.customer?.name || '').trim();
+  const phone = (sale.deliveryInfo?.phone || sale.customer?.phone || '').trim();
+  const address = (sale.deliveryInfo?.address || sale.customer?.address || '').trim();
+  if (!name && !phone && !address) return null;
+  return { name, phone, address };
+}
+
 /**
  * Encodes the sale into raw ESC/POS bytes (80mm = 47 cols, 58mm = 31 cols)
  * with clean white-background typography, ruled order-type & total sections,
@@ -209,6 +219,7 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
   const heavyRule = '='.repeat(cols);
   const lightRule = '-'.repeat(cols);
   const orderBadge = formatOrderBadge(sale.orderType, sale.tableNumber);
+  const cust = resolveSaleCustomer(sale);
 
   // 0. Optional Kitchen Order Ticket (KOT)
   if (settings.printKitchenTicket) {
@@ -220,6 +231,21 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
     encoder.text(orderBadge);
     encoder.text(`Bill #HBR-${sale.id ?? ''}  |  ${formatBillTimestamp(sale.timestamp)}`);
     encoder.text(`By: ${sale.serverUser || 'Staff'}`);
+    if (cust && (cust.name || cust.phone)) {
+      encoder.text(lightRule);
+      encoder.align('left');
+      if (cust.name) {
+        for (const line of wrapWords(`Customer: ${cust.name}`, cols)) {
+          encoder.text(line);
+        }
+      }
+      if (cust.phone) {
+        for (const line of wrapWords(`Phone: ${cust.phone}`, cols)) {
+          encoder.text(line);
+        }
+      }
+      encoder.align('center');
+    }
     encoder.text(heavyRule);
     encoder.align('left');
     for (const item of sale.items || []) {
@@ -311,9 +337,6 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
   }
 
   // 5. Split Customer / Delivery Details
-  const cust = sale.deliveryInfo?.phone || sale.deliveryInfo?.name || sale.deliveryInfo?.address
-    ? sale.deliveryInfo
-    : sale.customer;
   if (settings.printDeliveryDetails && cust && (cust.name || cust.address || cust.phone)) {
     encoder.text(sale.orderType === 'DELIVERY' ? 'DELIVERY DETAILS' : 'CUSTOMER DETAILS');
     if (cust.name) {
@@ -783,10 +806,7 @@ export function receiptText(sale: Sale, settings: PrinterSettings = DEFAULT_PRIN
     );
   }
 
-  const cust =
-    sale.deliveryInfo?.phone || sale.deliveryInfo?.name || sale.deliveryInfo?.address
-      ? sale.deliveryInfo
-      : sale.customer;
+  const cust = resolveSaleCustomer(sale);
   if (settings.printDeliveryDetails && cust && (cust.name || cust.phone || cust.address)) {
     const custLines: string[] = [
       sale.orderType === 'DELIVERY' ? '📍 *Delivery Details*' : '👤 *Customer Details*',
@@ -988,6 +1008,8 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
   const totalRow = (label: string, amount: number, sign = '') =>
     amount ? `<div class="row"><span>${escapeHtml(label)}</span><span>${sign}Rs ${escapeHtml(formatDecimal(amount))}</span></div>` : '';
 
+  const cust = resolveSaleCustomer(sale);
+
   const kitchen = settings.printKitchenTicket
     ? `<section class="kitchen">
       <div class="inv-banner">KITCHEN ORDER (KOT)</div>
@@ -996,6 +1018,14 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
         <p>Bill #HBR-${escapeHtml(sale.id)} | ${escapeHtml(formatBillTimestamp(sale.timestamp))}</p>
         <p>By: ${escapeHtml(sale.serverUser || 'Staff')}</p>
       </div>
+      ${
+        cust && (cust.name || cust.phone)
+          ? `<div class="k-cust">
+        ${cust.name ? `<div><span class="lbl">Customer:</span> ${escapeHtml(cust.name)}</div>` : ''}
+        ${cust.phone ? `<div><span class="lbl">Phone:</span> ${escapeHtml(cust.phone)}</div>` : ''}
+      </div>`
+          : ''
+      }
       <div class="heavy-rule"></div>
       ${(sale.items || [])
         .map((item) => {
@@ -1034,9 +1064,6 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
   </div>`
     : '';
 
-  const cust = sale.deliveryInfo?.phone || sale.deliveryInfo?.name || sale.deliveryInfo?.address
-    ? sale.deliveryInfo
-    : sale.customer;
   const deliveryDetails =
     settings.printDeliveryDetails && cust && (cust.name || cust.address || cust.phone)
       ? `<div class="rule"></div>
@@ -1165,6 +1192,7 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
   .support { font-size: 0.85em; margin-top: 0.8mm; }
   .k-badge { text-align: center; font-weight: 900; font-size: 0.95em; margin-bottom: 1mm; }
   .k-meta { text-align: center; font-size: 0.88em; margin-bottom: 1.5mm; }
+  .k-cust { font-size: 0.9em; border-top: 1px dashed #000; padding-top: 1mm; margin-bottom: 1.5mm; }
   .k-item { display: flex; gap: 2mm; padding: 1mm 0; overflow-wrap: break-word; }
   .k-qty { font-weight: 900; font-size: 1.1em; min-width: 6mm; }
   .k-name { font-weight: 900; font-size: 1.05em; }
