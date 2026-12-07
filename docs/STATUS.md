@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 33 / `BUG-022` (Recipe-only shift consumption & P&L COGS, plus fractional `g`/`ml` stock controls)
+- **Current Phase:** Phase 3 Complete — Slice 34 (Direct Customer WhatsApp Chat Bill Sharing)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-07
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -94,9 +94,13 @@
   - **Root Cause & Permanent Fix (`src/lib/inventory.ts`, `src/lib/shift.ts`, `src/lib/analytics.ts`, `src/components/ShiftSummaryModal.tsx`, `src/components/InventoryModal.tsx`):** Stopped recording `shiftStockDeltas` on manual stock edits and removed manual delta consumption/cost accumulation from `computeShiftUsage()`, `buildShiftReport()`, `closeShift()`, and `getPnl()` (ignoring any leftover `shiftStockDeltas` / `closedShiftManualCosts` keys automatically). Shift Summary `Inventory consumed this shift` and P&L COGS now show and charge strictly actual recipe + modifier ingredients consumed by sold orders, with no manual resets required.
   - **Fractional `g`/`ml` Controls & Clear Labels (`src/lib/inventory.ts`, `src/components/LiveStockPanel.tsx`, `src/components/InventoryModal.tsx`, `src/components/VariantGroupEditor.tsx`):** Added `roundStockQty()`, `formatStockQty()`, `getSubUnitLabel()`, and `convertAdjustmentQty()`; replaced integer-only `+1`/`-1` buttons in `LiveStockPanel` with fractional inputs + `[kg | g]` / `[L | ml]` unit toggles (`+ Add` / `- Use`) for shelf stock adjustments; added `Name`, `Stock on hand`, `Unit`, `Cost / unit` column labels and `step="any"` on inventory & recipe inputs.
   - Added 4 regression tests / updates across `tests/liveCostAndMenuImage.test.ts` and `tests/inventoryBug.test.tsx`.
+- **Slice 34 — Direct Customer WhatsApp Chat Bill Sharing:**
+  - **Phone Normalization & Direct Chat Routing (`src/lib/receipt.ts`):** Added `formatWhatsAppPhone()` (converting `0300...`, `300...`, `+92 0300...`, `0092...`, dashed/spaced local, and international `+...` numbers into digits-only E.164 with Pakistan `92` default), `getSaleSharePhone()` (reading `deliveryInfo?.phone` or `customer?.phone`), and `buildWhatsAppShareUrl()`. Updated `shareReceipt()` to open `https://api.whatsapp.com/send?phone=...&text=...` directly whenever a valid customer phone is attached to the bill, falling back to `navigator.share` / generic WhatsApp picker only for anonymous walk-in bills.
+  - **POS & Sales History Share Triggers (`src/App.tsx`, `src/components/SalesHistoryModal.tsx`):** Added a 1-tap emerald `Share` button beside `Reprint` in `Recent Sales` on the main POS view and updated tooltips and `RECEIPT_SHARED` audit logs across both `Recent Sales` and `Sales History` to show the targeted customer WhatsApp number.
+  - Added 3 regression tests in `tests/receipt.test.ts` (phone normalization, direct URL construction, and skipping OS share sheet when customer phone is present).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **177 passed (177)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **180 passed (180)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
@@ -112,7 +116,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 177 Vitest unit & regression tests
+npm test          # Run 180 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173

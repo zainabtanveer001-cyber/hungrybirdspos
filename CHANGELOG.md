@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-07] Direct Customer WhatsApp Chat Bill Sharing (Slice 34)
+- **Direct WhatsApp Chat Routing (`src/lib/receipt.ts`):** Added `formatWhatsAppPhone()`, `getSaleSharePhone()`, and `buildWhatsAppShareUrl()` to normalize local (`0300...`, `300...`, `+92 0300...`, `0092...`, dashed/spaced) and international customer numbers into WhatsApp `api.whatsapp.com/send?phone=...` links; updated `shareReceipt()` to open the customer's direct WhatsApp chat whenever a phone number was recorded on the bill (`deliveryInfo?.phone` or `customer?.phone`), falling back to native share / contact picker only when no phone was provided.
+- **Quick Share in Recent Sales & Sales History (`src/App.tsx`, `src/components/SalesHistoryModal.tsx`):** Added a 1-tap `Share` button next to `Reprint` inside `Recent Sales` on the main POS screen, added direct-number tooltips, and recorded the recipient WhatsApp number in `RECEIPT_SHARED` audit logs.
+
 ## [2026-12-01] Recipe-Only Shift Consumption & Fractional `g`/`ml` Stock Controls (Slice 33 / `BUG-022`)
 - **Recipe-Only Consumption & P&L COGS (`src/lib/inventory.ts`, `src/lib/shift.ts`, `src/lib/analytics.ts`, `src/components/ShiftSummaryModal.tsx`):** Stopped recording `shiftStockDeltas` on manual stock adjustments and removed manual delta consumption/cost accumulation from `computeShiftUsage`, `buildShiftReport`, `closeShift`, and `getPnl` so Shift Summary and P&L show and charge strictly ingredients consumed by sold orders (ignoring any stale `shiftStockDeltas` / `closedShiftManualCosts` keys automatically with no manual reset required).
 - **Shelf Stock Labels & Fractional `g`/`ml` Controls (`src/components/InventoryModal.tsx`, `src/components/LiveStockPanel.tsx`, `src/components/VariantGroupEditor.tsx`, `src/lib/inventory.ts`):** Added clear field labels (`Name`, `Stock on hand`, `Unit`, `Cost / unit`), `step="any"` on stock/recipe quantity inputs, and custom numeric + `[kg | g]` / `[L | ml]` unit toggles in `LiveStockPanel` (`+ Add` / `- Use`).
