@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { BellRing, ChefHat, CloudOff, Globe, LogOut, Menu, RefreshCw } from 'lucide-react';
+import { BellRing, ChefHat, CloudOff, Globe, LogOut, Menu, RefreshCw, Share2 } from 'lucide-react';
 import { db } from './lib/db';
+import { logAudit } from './lib/audit';
 import { useLive } from './lib/useLive';
 import { initializeApp, readSession, signOut, verifyStoredSession } from './lib/auth';
 import { getSyncStatus, startSync, stopSync, subscribeToSync, syncNow } from './lib/sync';
@@ -24,7 +25,7 @@ import { holdOrder } from './lib/held';
 import { deriveOnlineOrderCharges, setOrderStatus } from './lib/onlineOrders';
 import { formatAmount } from './lib/format';
 import { MIN_DELIVERY_ORDER, recordSale, reopenSale, verifyStock } from './lib/sales';
-import { printReceipt } from './lib/receipt';
+import { getSaleSharePhone, printReceipt, shareReceipt } from './lib/receipt';
 import { getPrinterSettings, restorePrinterDevice } from './lib/printer';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
@@ -684,6 +685,24 @@ function App() {
                       notify('Failed to reprint receipt.');
                     }
                   }}
+                  onShare={async (sale) => {
+                    try {
+                      const { phone } = await shareReceipt(sale);
+                      await logAudit(
+                        'RECEIPT_SHARED',
+                        `Receipt for Order #${sale.id} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
+                        session.username,
+                        sale.id,
+                      );
+                      notify(
+                        phone
+                          ? `Opening WhatsApp chat for +${phone}…`
+                          : `Sharing receipt for Order #${sale.id}…`,
+                      );
+                    } catch {
+                      notify('Failed to share receipt.');
+                    }
+                  }}
                 />
               </div>
             </div>
@@ -1083,9 +1102,11 @@ function SyncBadge() {
 function RecentSales({
   role,
   onReprint,
+  onShare,
 }: {
   role: UserRole;
   onReprint: (sale: Sale) => void;
+  onShare: (sale: Sale) => void;
 }) {
   const sales = useLive(() => db.sales.orderBy('timestamp').reverse().limit(8).toArray(), []);
   const hideTotals = role === 'CASHIER' || role === 'WAITER';
@@ -1096,6 +1117,7 @@ function RecentSales({
     <ul className="space-y-2 text-xs max-h-[420px] overflow-y-auto custom-scrollbar">
       {sales.map((sale) => {
         const itemCount = (sale.items || []).reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+        const sharePhone = getSaleSharePhone(sale);
         return (
           <li key={sale.id} className="flex justify-between items-center gap-2 p-2.5 rounded-[10px] bg-[#f8fafd] border border-[#e0edff]">
             <span className="text-[#526066] tabular-nums min-w-0 truncate">
@@ -1103,10 +1125,22 @@ function RecentSales({
               {sale.tableNumber ? ` · ${sale.tableNumber}` : ` · ${(sale.orderType || 'DINE_IN').replace('_', ' ')}`}
               {hideTotals ? ` · ${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : ''}
             </span>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               {!hideTotals && (
                 <span className="font-semibold text-[#000000] tabular-nums">{formatAmount(sale.total)}</span>
               )}
+              <button
+                type="button"
+                onClick={() => onShare(sale)}
+                title={
+                  sharePhone
+                    ? `Send receipt directly to +${sharePhone} on WhatsApp`
+                    : 'Share receipt on WhatsApp'
+                }
+                className="text-[11px] font-semibold px-2 min-h-8 rounded-[6px] border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 inline-flex items-center gap-1 transition"
+              >
+                <Share2 className="w-3 h-3" aria-hidden /> Share
+              </button>
               <button
                 type="button"
                 onClick={() => onReprint(sale)}

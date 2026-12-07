@@ -597,18 +597,85 @@ export async function printReceipt(sale: Sale): Promise<'thermal' | 'system' | '
   return 'browser';
 }
 
-/** Native share sheet on mobile, WhatsApp web otherwise. */
-export async function shareReceipt(sale: Sale): Promise<void> {
-  const text = receiptText(sale, await getPrinterSettings());
-  if (navigator.share) {
+/**
+ * Normalizes a customer phone number into digits-only E.164 format (without `+`)
+ * for WhatsApp `api.whatsapp.com/send?phone=...` links. Defaults to Pakistan (`92`).
+ */
+export function formatWhatsAppPhone(raw: string | undefined, defaultCountryCode = '92'): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const hasExplicitPlus = trimmed.startsWith('+');
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+
+  if (!hasExplicitPlus && digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+
+  // Fix accidental leading zero after country code (e.g. "+92 0300 1234567").
+  if (digits.startsWith(`${defaultCountryCode}0`) && digits.length === defaultCountryCode.length + 11) {
+    digits = `${defaultCountryCode}${digits.slice(defaultCountryCode.length + 1)}`;
+  }
+
+  if (!hasExplicitPlus) {
+    if (
+      digits.startsWith(defaultCountryCode) &&
+      digits.length >= defaultCountryCode.length + 9 &&
+      digits.length <= 15
+    ) {
+      // Already includes country code (e.g. 923001234567).
+    } else if (digits.startsWith('0') && digits.length >= 10 && digits.length <= 11) {
+      digits = `${defaultCountryCode}${digits.slice(1)}`;
+    } else if (defaultCountryCode === '92' && digits.length === 10 && digits.startsWith('3')) {
+      digits = `${defaultCountryCode}${digits}`;
+    }
+  }
+
+  return /^\d{7,15}$/.test(digits) ? digits : '';
+}
+
+/** Returns the normalized customer WhatsApp number attached to a sale (`deliveryInfo` or `customer`), if any. */
+export function getSaleSharePhone(sale: Pick<Sale, 'customer' | 'deliveryInfo'>): string {
+  return formatWhatsAppPhone(sale.deliveryInfo?.phone || sale.customer?.phone);
+}
+
+/** Builds the WhatsApp share URL; opens direct chat when the bill has a customer phone number. */
+export function buildWhatsAppShareUrl(
+  sale: Sale,
+  settings: PrinterSettings = DEFAULT_PRINTER_SETTINGS,
+): { url: string; phone: string } {
+  const text = receiptText(sale, settings);
+  const phone = getSaleSharePhone(sale);
+  const encodedText = encodeURIComponent(text);
+  const url = phone
+    ? `https://api.whatsapp.com/send?phone=${phone}&text=${encodedText}`
+    : `https://api.whatsapp.com/send?text=${encodedText}`;
+  return { url, phone };
+}
+
+/**
+ * Opens direct WhatsApp chat for the customer phone recorded on the bill when present;
+ * otherwise uses the native share sheet on mobile or generic WhatsApp picker.
+ */
+export async function shareReceipt(
+  sale: Sale,
+): Promise<{ mode: 'whatsapp_direct' | 'native' | 'whatsapp_picker'; phone: string }> {
+  const settings = await getPrinterSettings();
+  const { url, phone } = buildWhatsAppShareUrl(sale, settings);
+  if (phone) {
+    window.open(url, '_blank', 'noopener');
+    return { mode: 'whatsapp_direct', phone };
+  }
+  if (typeof navigator !== 'undefined' && navigator.share) {
     try {
-      await navigator.share({ title: `Receipt #${sale.id}`, text });
-      return;
+      await navigator.share({ title: `Receipt #${sale.id}`, text: receiptText(sale, settings) });
+      return { mode: 'native', phone: '' };
     } catch {
       // The user dismissed the sheet, or the platform refused — fall through to WhatsApp.
     }
   }
-  window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  window.open(url, '_blank', 'noopener');
+  return { mode: 'whatsapp_picker', phone: '' };
 }
 
 /** Plain-text receipt lines used for WhatsApp sharing and unit testing. */

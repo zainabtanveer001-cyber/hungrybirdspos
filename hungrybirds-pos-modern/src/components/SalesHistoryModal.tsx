@@ -9,7 +9,7 @@ import { restoreInventory } from '../lib/sales';
 import { deleteSale } from '../lib/sync';
 import { formatAmount } from '../lib/format';
 import { refundableTotal } from '../lib/refunds';
-import { printReceipt, shareReceipt } from '../lib/receipt';
+import { printReceipt, getSaleSharePhone, shareReceipt } from '../lib/receipt';
 import { computeCategoryBreakdown, computeSaleCategoryShares } from '../lib/categoryAnalytics';
 import { downloadCsv, datedFilename } from '../lib/export';
 import { Modal } from './Modal';
@@ -124,8 +124,13 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
   }
 
   async function share(sale: Sale) {
-    await shareReceipt(sale);
-    await logAudit('RECEIPT_SHARED', `Receipt for Order #${sale.id} shared`, username, sale.id);
+    const { phone } = await shareReceipt(sale);
+    await logAudit(
+      'RECEIPT_SHARED',
+      `Receipt for Order #${sale.id} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
+      username,
+      sale.id,
+    );
   }
 
   function exportCsv() {
@@ -445,14 +450,23 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                         >
                           <Printer className="w-3.5 h-3.5" aria-hidden /> Print
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => share(sale)}
-                          className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 font-semibold px-2.5 min-h-9 rounded-[8px] flex items-center gap-1 transition"
-                          title="Send the receipt on WhatsApp"
-                        >
-                          <Share2 className="w-3.5 h-3.5" aria-hidden /> Share
-                        </button>
+                        {(() => {
+                          const sharePhone = getSaleSharePhone(sale);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => share(sale)}
+                              className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 font-semibold px-2.5 min-h-9 rounded-[8px] flex items-center gap-1 transition"
+                              title={
+                                sharePhone
+                                  ? `Send receipt directly to +${sharePhone} on WhatsApp`
+                                  : 'Send the receipt on WhatsApp'
+                              }
+                            >
+                              <Share2 className="w-3.5 h-3.5" aria-hidden /> Share
+                            </button>
+                          );
+                        })()}
                         {canVoid && (
                           <button
                             type="button"

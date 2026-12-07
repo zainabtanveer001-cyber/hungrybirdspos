@@ -1,15 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildLogoRaster,
   buildQrRaster,
   buildQrSvg,
   buildTestReceiptDocument,
+  buildWhatsAppShareUrl,
   formatDate,
+  formatWhatsAppPhone,
   generateEscPosReceipt,
+  getSaleSharePhone,
   normalizeQrUrl,
   receiptDocument,
   receiptLines,
   receiptText,
+  shareReceipt,
   splitItemDisplay,
   wrapWords,
 } from '../src/lib/receipt';
@@ -678,5 +682,69 @@ describe('receipt', () => {
     expect(
       plainLines.some((l) => /2\.4 kg x Rs[\s\u00a0]1,800\/kg/.test(l) && /Rs[\s\u00a0]4,320/.test(l)),
     ).toBe(true);
+  });
+});
+
+describe('direct customer WhatsApp bill sharing', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('normalizes local Pakistani and international phone formats for WhatsApp direct chat links', () => {
+    expect(formatWhatsAppPhone('03001234567')).toBe('923001234567');
+    expect(formatWhatsAppPhone('0325-7867774')).toBe('923257867774');
+    expect(formatWhatsAppPhone('0300 123 4567')).toBe('923001234567');
+    expect(formatWhatsAppPhone('3001234567')).toBe('923001234567');
+    expect(formatWhatsAppPhone('+92 300 1234567')).toBe('923001234567');
+    expect(formatWhatsAppPhone('+92 0300 1234567')).toBe('923001234567');
+    expect(formatWhatsAppPhone('00923001234567')).toBe('923001234567');
+    expect(formatWhatsAppPhone('923001234567')).toBe('923001234567');
+    expect(formatWhatsAppPhone('042-35761234')).toBe('924235761234');
+    expect(formatWhatsAppPhone('+971 50 123 4567')).toBe('971501234567');
+    expect(formatWhatsAppPhone('')).toBe('');
+    expect(formatWhatsAppPhone('123')).toBe('');
+  });
+
+  it('targets the customer phone directly from deliveryInfo or customer record', () => {
+    const dineInSale: Sale = {
+      ...sale,
+      orderType: 'DINE_IN',
+      deliveryInfo: undefined,
+      customer: { name: 'Ali', phone: '0321-9876543' },
+    };
+    expect(getSaleSharePhone(sale)).toBe('923001234567');
+    expect(getSaleSharePhone(dineInSale)).toBe('923219876543');
+
+    const direct = buildWhatsAppShareUrl(dineInSale, settings);
+    expect(direct.phone).toBe('923219876543');
+    expect(direct.url).toMatch(/^https:\/\/api\.whatsapp\.com\/send\?phone=923219876543&text=/);
+
+    const noPhone = buildWhatsAppShareUrl({ ...sale, customer: undefined, deliveryInfo: undefined }, settings);
+    expect(noPhone.phone).toBe('');
+    expect(noPhone.url).toMatch(/^https:\/\/api\.whatsapp\.com\/send\?text=/);
+    expect(noPhone.url).not.toContain('phone=');
+  });
+
+  it('skips the OS share sheet and opens customer WhatsApp chat directly when bill has a phone number', async () => {
+    const openSpy = vi.fn();
+    const nativeShareSpy = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('window', { open: openSpy });
+    vi.stubGlobal('navigator', { share: nativeShareSpy });
+
+    const resDirect = await shareReceipt(sale);
+    expect(resDirect).toEqual({ mode: 'whatsapp_direct', phone: '923001234567' });
+    expect(nativeShareSpy).not.toHaveBeenCalled();
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy.mock.calls[0][0]).toMatch(/^https:\/\/api\.whatsapp\.com\/send\?phone=923001234567&text=/);
+    expect(openSpy.mock.calls[0][1]).toBe('_blank');
+
+    // Without a phone number, falls back to navigator.share -> generic WhatsApp picker
+    openSpy.mockClear();
+    const anonSale: Sale = { ...sale, customer: undefined, deliveryInfo: undefined };
+    const resNative = await shareReceipt(anonSale);
+    expect(resNative).toEqual({ mode: 'native', phone: '' });
+    expect(nativeShareSpy).toHaveBeenCalledTimes(1);
+    expect(openSpy).not.toHaveBeenCalled();
   });
 });
