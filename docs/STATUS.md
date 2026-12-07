@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 36 (Branded Structured WhatsApp Receipt Messaging)
+- **Current Phase:** Phase 3 Complete — Slice 37 (Customer Name & Phone on KOT Tickets)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-07
 
@@ -105,9 +105,13 @@
 - **Slice 36 — Branded Structured WhatsApp Receipt Messaging:**
   - **Formatted WhatsApp Invoice (`src/lib/receipt.ts`):** Upgraded `receiptText()` (used by `buildWhatsAppShareUrl()` and `shareReceipt()`) into a scannable WhatsApp-formatted bill using `resolveReceiptProfile()` with bold brand/tagline header, divider rules, `#HBR-` bill number, order-type badge, 12-hour timestamp, delivery/customer bullet block (`deliveryInfo` with `customer` fallback), numbered item lines (deduplicated modifiers, Deal component sub-lines, weighted qty/rate, kitchen notes), discount/loyalty/delivery/fee breakdown, bold framed `TOTAL`, smart payment summary (omits redundant `Cash Received` on exact cash; supports split tenders), `Online Payment` details, `For Delivery Contact` & store address, clickable `qrUrl` link, and italicized thank-you — strictly normalized with regular spaces (`waAmount()`) and respecting every receipt print toggle.
   - Added 2 unit tests in `tests/receipt.test.ts` (rich invoice sections, zero NBSPs, exact vs change cash, split payments, flat `Rs` discount, and section toggles).
+- **Slice 37 — Customer Name & Phone Number on KOT Tickets:**
+  - **Thermal & HTML KOT (`src/lib/receipt.ts`):** Added `resolveSaleCustomer()` merging `deliveryInfo` and `customer` across ESC/POS, HTML print, and WhatsApp bills; updated ESC/POS (`generateEscPosReceipt`) and HTML (`receiptDocument`) `KITCHEN ORDER (KOT)` sections to print `Customer: ...` and `Phone: ...` right below `By: ...` whenever recorded (including delivery, takeaway, and dine-in orders) while preserving bold-only thermal output and zero `\u00a0`.
+  - **Checkout, KDS & Live Preview (`src/App.tsx`, `src/components/KitchenDisplayModal.tsx`, `src/components/PrinterSettingsModal.tsx`):** Preserved name-only customer details on checkout in `App.tsx`, displayed customer name/phone on Kitchen Display System (KDS) cards and manual `printKot()` thermal tickets, and showed customer name/phone in the Live Thermal Receipt Preview KOT block.
+  - Added 1 unit test suite in `tests/receipt.test.ts` verifying KOT customer name/phone output across delivery (`deliveryInfo`), name-only takeaway (`customer`), and anonymous walk-in bills.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **187 passed (187)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **188 passed (188)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
@@ -123,7 +127,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 187 Vitest unit & regression tests
+npm test          # Run 188 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173

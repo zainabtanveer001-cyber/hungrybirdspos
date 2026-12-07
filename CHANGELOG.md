@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-07] Customer Name & Phone on KOT Tickets (Slice 37)
+- **Thermal & HTML KOT (`src/lib/receipt.ts`):** Added `resolveSaleCustomer()` merging `deliveryInfo` and `customer`, and printed `Customer: ...` / `Phone: ...` cleanly inside both ESC/POS (`generateEscPosReceipt`) and HTML (`receiptDocument`) `KITCHEN ORDER (KOT)` blocks for delivery, takeaway, and dine-in bills (omitted when empty).
+- **KDS Cards, KDS Print & Checkout Preservation (`src/App.tsx`, `src/components/KitchenDisplayModal.tsx`, `src/components/PrinterSettingsModal.tsx`):** Saved name-only customers on checkout (`App.tsx`) so takeaway/dine-in names reach KOT without requiring a phone; added customer name/phone to KDS cards and standalone `printKot()` slips as well as Live Thermal Receipt Preview.
+
 ## [2026-12-07] Branded Structured WhatsApp Receipt Messaging (Slice 36)
 - **Formatted Customer WhatsApp Bills (`src/lib/receipt.ts`):** Upgraded `receiptText()` to generate a rich, structured WhatsApp receipt (`*bold*`, `_italics_`, divider lines, emojis, plain ASCII spaces via `waAmount()`, and 12-hour date/time via `formatWhatsAppTimestamp()`) featuring the store name/tagline, `#HBR-` bill ID & order-type badge, bulleted Delivery/Customer details, numbered dish list with deduplicated modifiers, Deal components & weight pricing, full discount/loyalty/delivery summary, framed `TOTAL`, smart single/split payment summary (skipping redundant exact-cash `Cash Received`), configured `Online Payment` details, delivery contact phone/address, optional review/order URL (`qrUrl`), and custom/default closing thank-you while honoring every `PrinterSettings` visibility toggle.
 
