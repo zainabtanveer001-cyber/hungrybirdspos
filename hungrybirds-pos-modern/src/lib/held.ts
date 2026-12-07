@@ -1,5 +1,5 @@
 import { db } from './db';
-import { calculateCartTotals } from './cart';
+import { calculateCartTotals, restoreDiscountFields, storedDiscountPercent } from './cart';
 import type { CartCharges } from './cart';
 import type { CartItem, CustomerInfo } from './db/types';
 
@@ -17,7 +17,7 @@ export async function holdOrder(
     tableNumber: charges.orderType === 'DINE_IN' ? charges.tableNumber : undefined,
     kitchenStatus: 'PREPARING',
     subtotal: totals.subtotal,
-    discountPercent: charges.discountPercent,
+    discountPercent: storedDiscountPercent(charges),
     discountAmount: totals.discountAmount,
     deliveryCharge: totals.deliveryCharge,
     packingCharge: totals.packingCharge,
@@ -54,7 +54,7 @@ export async function readHeldOrder(id: number): Promise<{
     charges: {
       orderType: order.orderType || 'DINE_IN',
       tableNumber: order.tableNumber,
-      discountPercent: Number(order.discountPercent) || 0,
+      ...restoreDiscountFields(order.discountPercent, order.discountAmount),
       deliveryCharge: Number(order.deliveryCharge) || 0,
       packingCharge: Number(order.packingCharge) || 0,
       taxPercent: Number(order.taxPercent) || 0,

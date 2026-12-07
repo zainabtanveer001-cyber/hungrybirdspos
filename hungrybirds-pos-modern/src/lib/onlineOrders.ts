@@ -3,7 +3,7 @@ import { logAudit } from './audit';
 import { isDealLine } from './deals';
 import { roundAmount } from './format';
 import { pushOrder } from './sync';
-import type { CartCharges } from './cart';
+import type { CartCharges, DiscountType } from './cart';
 import type { CartItem, OnlineOrder, OnlineOrderStatus } from './db/types';
 
 /** Lifecycle for delivery orders; takeaway/dine-in stop at COMPLETED. */
@@ -98,7 +98,7 @@ export async function resolveOrderToCart(order: OnlineOrder): Promise<CartItem[]
 }
 
 /**
- * Reconstructs CartCharges (orderType, discountPercent, deliveryCharge) from an accepted
+ * Reconstructs CartCharges (orderType, discountPercent/discountFixedAmount, deliveryCharge) from an accepted
  * website order so loaded POS totals match the customer's quoted order total.
  */
 export function deriveOnlineOrderCharges(items: CartItem[], order: OnlineOrder): CartCharges {
@@ -110,17 +110,23 @@ export function deriveOnlineOrderCharges(items: CartItem[], order: OnlineOrder):
     (sum, line) => (isDealLine(line) ? sum : sum + (Number(line.price) || 0) * (Number(line.qty) || 0)),
     0,
   );
-  const discountBase = discountableSubtotal > 0 ? discountableSubtotal : itemsSubtotal;
   const orderTotal = Number(order.total) || 0;
 
+  let discountType: DiscountType = 'percent';
   let discountPercent = 0;
+  let discountFixedAmount = 0;
+  let appliedDiscount = 0;
+
   if (Number(order.discountPercent) > 0) {
     discountPercent = Math.min(100, Number(order.discountPercent));
-  } else if (Number(order.discountAmount) > 0 && discountBase > 0) {
-    discountPercent = Math.min(100, roundAmount((Number(order.discountAmount) / discountBase) * 100));
+    appliedDiscount = discountableSubtotal * (discountPercent / 100);
+  } else if (Number(order.discountAmount) > 0) {
+    discountType = 'fixed';
+    discountFixedAmount = roundAmount(Number(order.discountAmount));
+    appliedDiscount = roundAmount(Math.min(discountFixedAmount, discountableSubtotal));
   }
 
-  const discountedItems = itemsSubtotal - discountableSubtotal * (discountPercent / 100);
+  const discountedItems = itemsSubtotal - appliedDiscount;
   let deliveryCharge = 0;
   if (order.orderType === 'DELIVERY') {
     if (Number(order.deliveryCharge) > 0) {
@@ -130,7 +136,13 @@ export function deriveOnlineOrderCharges(items: CartItem[], order: OnlineOrder):
     }
   }
 
-  if (discountPercent === 0 && discountableSubtotal > 0 && orderTotal > 0 && orderTotal < itemsSubtotal) {
+  if (
+    discountType === 'percent' &&
+    discountPercent === 0 &&
+    discountableSubtotal > 0 &&
+    orderTotal > 0 &&
+    orderTotal < itemsSubtotal
+  ) {
     discountPercent = Math.min(
       100,
       roundAmount(((itemsSubtotal - orderTotal) / discountableSubtotal) * 100),
@@ -140,7 +152,9 @@ export function deriveOnlineOrderCharges(items: CartItem[], order: OnlineOrder):
   return {
     orderType: order.orderType || 'DELIVERY',
     tableNumber: undefined,
+    discountType,
     discountPercent,
+    discountFixedAmount,
     deliveryCharge,
     packingCharge: 0,
     taxPercent: 0,

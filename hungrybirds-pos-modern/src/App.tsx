@@ -14,7 +14,9 @@ import {
   formatWeightKg,
   formatWeightShort,
   replaceCartLineModifiers,
+  restoreDiscountFields,
   setQty,
+  storedDiscountPercent,
   updateCartLineWeight,
 } from './lib/cart';
 import type { CartCharges } from './lib/cart';
@@ -71,7 +73,9 @@ type WeightSession =
 const EMPTY_CHARGES: CartCharges = {
   orderType: 'DINE_IN',
   tableNumber: undefined,
+  discountType: 'percent',
   discountPercent: 0,
+  discountFixedAmount: 0,
   deliveryCharge: 0,
   packingCharge: 0,
   taxPercent: 0,
@@ -380,6 +384,8 @@ function App() {
 
     const tableNumber = charges.orderType === 'DINE_IN' ? charges.tableNumber : undefined;
 
+    const persistedDiscountPercent = storedDiscountPercent(charges);
+
     try {
       const saleId = await recordSale({
         items: cart,
@@ -387,7 +393,7 @@ function App() {
         tableNumber,
         serverUser: session?.username || 'Staff',
         subtotal: totals.subtotal,
-        discountPercent: charges.discountPercent,
+        discountPercent: persistedDiscountPercent,
         discountAmount: totals.discountAmount,
         deliveryCharge: totals.deliveryCharge,
         packingCharge: totals.packingCharge,
@@ -412,7 +418,7 @@ function App() {
         serverUser: session?.username || 'Staff',
         items: cart,
         subtotal: totals.subtotal,
-        discountPercent: charges.discountPercent,
+        discountPercent: persistedDiscountPercent,
         discountAmount: totals.discountAmount,
         deliveryCharge: totals.deliveryCharge,
         packingCharge: totals.packingCharge,
@@ -946,7 +952,7 @@ function App() {
             setCharges({
               orderType: sale.orderType || 'DINE_IN',
               tableNumber: sale.tableNumber,
-              discountPercent: Number(sale.discountPercent) || 0,
+              ...restoreDiscountFields(sale.discountPercent, sale.discountAmount),
               deliveryCharge: Number(sale.deliveryCharge) || 0,
               packingCharge: Number(sale.packingCharge) || 0,
               taxPercent: Number(sale.taxPercent) || 0,

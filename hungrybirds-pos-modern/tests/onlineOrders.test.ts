@@ -59,5 +59,21 @@ describe('online order lifecycle', () => {
       discountPercent: 0,
       deliveryCharge: 120,
     });
+
+    const fixedDiscountOrder: OnlineOrder = {
+      ...order('PENDING', 'DELIVERY'),
+      items,
+      discountPercent: 0,
+      discountAmount: 150,
+      deliveryCharge: 100,
+      total: 950,
+    };
+    expect(deriveOnlineOrderCharges(items, fixedDiscountOrder)).toMatchObject({
+      orderType: 'DELIVERY',
+      discountType: 'fixed',
+      discountPercent: 0,
+      discountFixedAmount: 150,
+      deliveryCharge: 100,
+    });
   });
 });

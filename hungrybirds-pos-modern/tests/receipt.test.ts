@@ -747,4 +747,26 @@ describe('direct customer WhatsApp bill sharing', () => {
     expect(nativeShareSpy).toHaveBeenCalledTimes(1);
     expect(openSpy).not.toHaveBeenCalled();
   });
+
+  it('prints flat rupee (Rs) discounts without misleading 0% across ESC/POS, HTML, and WhatsApp text', () => {
+    const flatDiscountSale: Sale = {
+      ...sale,
+      discountPercent: 0,
+      discountAmount: 150,
+      total: 1000,
+    };
+
+    const escDecoded = new TextDecoder().decode(generateEscPosReceipt(flatDiscountSale, settings));
+    expect(escDecoded).toContain('Discount');
+    expect(escDecoded).toContain('-Rs 150.00');
+    expect(escDecoded).not.toContain('Discount (0%)');
+
+    const html = receiptDocument(flatDiscountSale, settings);
+    expect(html).toContain('<span>Discount</span><span>-Rs 150.00</span>');
+    expect(html).not.toContain('Discount (0%)');
+
+    const plain = receiptLines(flatDiscountSale, settings);
+    expect(plain.some((l) => /^Discount: -?Rs[\s\u00a0]150/.test(l) || /^Discount: Rs[\s\u00a0]-150/.test(l))).toBe(true);
+    expect(plain.join('\n')).not.toContain('Discount 0%');
+  });
 });

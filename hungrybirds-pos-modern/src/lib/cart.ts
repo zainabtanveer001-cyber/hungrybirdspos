@@ -4,10 +4,16 @@ import { normalizeCharge, roundAmount } from './format';
 
 export const LOYALTY_POINT_VALUE = 1;
 
+export type DiscountType = 'percent' | 'fixed';
+
 export interface CartCharges {
   orderType: OrderType;
   tableNumber?: string;
   discountPercent: number;
+  /** Discount entry mode (`'percent'` default, or `'fixed'` for flat Rs). */
+  discountType?: DiscountType;
+  /** Flat rupee discount when `discountType === 'fixed'`. */
+  discountFixedAmount?: number;
   deliveryCharge: number;
   packingCharge: number;
   taxPercent: number;
@@ -17,7 +23,7 @@ export interface CartCharges {
 
 export interface CartTotals {
   subtotal: number;
-  /** Subtotal of non-deal items eligible for the order-level % discount. */
+  /** Subtotal of non-deal items eligible for the order-level discount (% or Rs). */
   discountableSubtotal: number;
   discountAmount: number;
   deliveryCharge: number;
@@ -34,7 +40,10 @@ export function calculateCartTotals(items: CartItem[], charges: CartCharges): Ca
     (sum, item) => (isDealLine(item) ? sum : sum + Number(item.price) * Number(item.qty)),
     0,
   );
-  const discountAmount = discountableSubtotal * (charges.discountPercent / 100);
+  const discountAmount =
+    charges.discountType === 'fixed'
+      ? roundAmount(Math.min(Math.max(0, Number(charges.discountFixedAmount) || 0), discountableSubtotal))
+      : discountableSubtotal * (Math.min(100, Math.max(0, Number(charges.discountPercent) || 0)) / 100);
   const deliveryCharge = charges.orderType === 'DELIVERY' ? normalizeCharge(charges.deliveryCharge) : 0;
   const packingCharge = normalizeCharge(charges.packingCharge);
   const otherCharge = normalizeCharge(charges.otherCharge);
@@ -56,6 +65,53 @@ export function calculateCartTotals(items: CartItem[], charges: CartCharges): Ca
     taxAmount,
     loyaltyDiscount,
     grandTotal,
+  };
+}
+
+/** Percentage value stored on a completed or held order (`0` when discount was entered as flat Rs). */
+export function storedDiscountPercent(charges: CartCharges): number {
+  return charges.discountType === 'fixed'
+    ? 0
+    : Math.min(100, Math.max(0, Number(charges.discountPercent) || 0));
+}
+
+/** Restores cart discount mode and amount from persisted `discountPercent` and `discountAmount`. */
+export function restoreDiscountFields(
+  discountPercent?: number,
+  discountAmount?: number,
+): Pick<CartCharges, 'discountType' | 'discountPercent' | 'discountFixedAmount'> {
+  const pct = Math.min(100, Math.max(0, Number(discountPercent) || 0));
+  const amt = Math.max(0, Number(discountAmount) || 0);
+  if (pct > 0) {
+    return { discountType: 'percent', discountPercent: pct, discountFixedAmount: 0 };
+  }
+  if (amt > 0) {
+    return { discountType: 'fixed', discountPercent: 0, discountFixedAmount: roundAmount(amt) };
+  }
+  return { discountType: 'percent', discountPercent: 0, discountFixedAmount: 0 };
+}
+
+/** Converts the current discount cleanly when toggling the Cart discount input between `%` and `Rs`. */
+export function switchDiscountMode(charges: CartCharges, nextMode: DiscountType, totals: CartTotals): CartCharges {
+  const currentMode: DiscountType = charges.discountType ?? 'percent';
+  if (currentMode === nextMode) return charges;
+  if (nextMode === 'fixed') {
+    return {
+      ...charges,
+      discountType: 'fixed',
+      discountPercent: 0,
+      discountFixedAmount: roundAmount(totals.discountAmount),
+    };
+  }
+  const pct =
+    totals.discountableSubtotal > 0 && totals.discountAmount > 0
+      ? Math.min(100, roundAmount((totals.discountAmount / totals.discountableSubtotal) * 100))
+      : 0;
+  return {
+    ...charges,
+    discountType: 'percent',
+    discountFixedAmount: 0,
+    discountPercent: pct,
   };
 }
 

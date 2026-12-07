@@ -337,8 +337,12 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                             <span className="text-[11px] text-[#2941e0] font-semibold bg-[#eff6ff] px-2 py-0.5 rounded-[88px]">
                               {sale.orderType.replace('_', ' ')}
                             </span>
-                            {!!sale.discountPercent && (
-                              <span className="text-[11px] text-red-700 font-semibold tabular-nums">-{sale.discountPercent}%</span>
+                            {(Number(sale.discountPercent) > 0 || Number(sale.discountAmount) > 0) && (
+                              <span className="text-[11px] text-red-700 font-semibold tabular-nums">
+                                {Number(sale.discountPercent) > 0
+                                  ? `-${sale.discountPercent}%`
+                                  : `-${formatAmount(sale.discountAmount)}`}
+                              </span>
                             )}
                             {sale.refundStatus && (
                               <span className="text-[11px] text-amber-900 font-semibold bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-[88px] tabular-nums">

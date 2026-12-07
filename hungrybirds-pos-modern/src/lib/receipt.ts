@@ -159,6 +159,12 @@ function defaultThankYou(orderType: Sale['orderType']): string {
   return 'Thank you for dining with us!';
 }
 
+function discountRowLabel(sale: Pick<Sale, 'discountPercent'>, style: 'parens' | 'plain' = 'parens'): string {
+  const pct = Number(sale.discountPercent) || 0;
+  if (pct <= 0) return 'Discount';
+  return style === 'plain' ? `Discount ${pct}%` : `Discount (${pct}%)`;
+}
+
 /**
  * Encodes the sale into raw ESC/POS bytes (80mm = 47 cols, 58mm = 31 cols)
  * with clean white-background typography, ruled order-type & total sections,
@@ -410,7 +416,7 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
 
     if (hasAdjustments) {
       moneyRow('Subtotal', sale.subtotal);
-      if (sale.discountAmount) moneyRow(`Discount (${sale.discountPercent || 0}%)`, sale.discountAmount, '-');
+      if (sale.discountAmount) moneyRow(discountRowLabel(sale), sale.discountAmount, '-');
       if (sale.loyaltyDiscount) {
         moneyRow(
           sale.loyaltyRedeemPoints ? `Loyalty (${sale.loyaltyRedeemPoints} pts)` : 'Loyalty Discount',
@@ -707,7 +713,7 @@ export function receiptLines(sale: Sale, settings: PrinterSettings = DEFAULT_PRI
   }
   const rows: [string, number][] = [
     ['Subtotal', sale.subtotal],
-    ...(sale.discountAmount ? [[`Discount ${sale.discountPercent || 0}%`, -sale.discountAmount] as [string, number]] : []),
+    ...(sale.discountAmount ? [[discountRowLabel(sale, 'plain'), -sale.discountAmount] as [string, number]] : []),
     ...(sale.loyaltyDiscount ? [['Loyalty Discount', -sale.loyaltyDiscount] as [string, number]] : []),
     ...(sale.deliveryCharge ? [['Delivery', sale.deliveryCharge] as [string, number]] : []),
     ...(sale.packingCharge ? [['Packing', sale.packingCharge] as [string, number]] : []),
@@ -884,7 +890,7 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
   const totals = settings.printTotals
     ? `<div class="totals-block">
     ${hasAdjustments ? totalRow('Subtotal', sale.subtotal) : ''}
-    ${totalRow(`Discount (${sale.discountPercent || 0}%)`, sale.discountAmount, '-')}
+    ${totalRow(discountRowLabel(sale), sale.discountAmount, '-')}
     ${totalRow(sale.loyaltyRedeemPoints ? `Loyalty (${sale.loyaltyRedeemPoints} pts)` : 'Loyalty Discount', sale.loyaltyDiscount ?? 0, '-')}
     ${totalRow('Delivery Charge', sale.deliveryCharge)}
     ${totalRow('Packing Charge', sale.packingCharge)}

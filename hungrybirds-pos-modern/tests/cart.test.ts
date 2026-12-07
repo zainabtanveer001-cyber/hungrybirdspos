@@ -13,7 +13,10 @@ import {
   parseWeightInput,
   recipeMultiplierForLine,
   replaceCartLineModifiers,
+  restoreDiscountFields,
   setQty,
+  storedDiscountPercent,
+  switchDiscountMode,
   updateCartLineWeight,
 } from '../src/lib/cart';
 import type { CartItem, MenuItem } from '../src/lib/db/types';
@@ -61,6 +64,68 @@ describe('calculateCartTotals', () => {
 
   it('never returns a negative total', () => {
     expect(calculateCartTotals([], charges).grandTotal).toBe(0);
+  });
+
+  it('supports fixed rupee (Rs) discounts alongside percentage discounts, excludes deals, and clamps cleanly', () => {
+    const dealLine: CartItem = { id: 'deal-1', menuItemId: 'deal-1', name: 'Family Deal', price: 1500, qty: 1, isDeal: true };
+    const regularLine = item('burger', 1000, 1);
+
+    const basic = calculateCartTotals([regularLine], {
+      ...charges,
+      discountType: 'fixed',
+      discountFixedAmount: 150,
+      taxPercent: 10,
+      loyaltyPoints: 50,
+    });
+    expect(basic.discountAmount).toBe(150);
+    expect(basic.taxAmount).toBeCloseTo(850 * 0.1);
+    expect(basic.loyaltyDiscount).toBe(50);
+    expect(basic.grandTotal).toBeCloseTo(850 + 85 - 50);
+
+    // Deals are excluded from flat Rs discount; discount caps at discountableSubtotal.
+    const mixed = calculateCartTotals([dealLine, regularLine], {
+      ...charges,
+      discountType: 'fixed',
+      discountFixedAmount: 1200,
+    });
+    expect(mixed.subtotal).toBe(2500);
+    expect(mixed.discountableSubtotal).toBe(1000);
+    expect(mixed.discountAmount).toBe(1000);
+    expect(mixed.grandTotal).toBe(1500);
+
+    // Deals-only cart gets zero fixed Rs discount; negative/NaN fixed discount clamps to 0.
+    expect(
+      calculateCartTotals([dealLine], { ...charges, discountType: 'fixed', discountFixedAmount: 200 }).discountAmount,
+    ).toBe(0);
+    expect(
+      calculateCartTotals([regularLine], { ...charges, discountType: 'fixed', discountFixedAmount: -50 }).discountAmount,
+    ).toBe(0);
+  });
+
+  it('switches cleanly between % and Rs modes and round-trips persisted discount metadata', () => {
+    const lines = [item('a', 1000)];
+    const pctCharges = { ...charges, discountType: 'percent' as const, discountPercent: 15 };
+    const pctTotals = calculateCartTotals(lines, pctCharges);
+    const toFixed = switchDiscountMode(pctCharges, 'fixed', pctTotals);
+    expect(toFixed).toMatchObject({ discountType: 'fixed', discountPercent: 0, discountFixedAmount: 150 });
+
+    const fixedTotals = calculateCartTotals(lines, toFixed);
+    const backToPct = switchDiscountMode(toFixed, 'percent', fixedTotals);
+    expect(backToPct).toMatchObject({ discountType: 'percent', discountPercent: 15, discountFixedAmount: 0 });
+
+    // Empty cart toggling Rs -> % safely resets to 0 without NaN.
+    const emptySwitch = switchDiscountMode(
+      { ...charges, discountType: 'fixed', discountFixedAmount: 200 },
+      'percent',
+      calculateCartTotals([], { ...charges, discountType: 'fixed', discountFixedAmount: 200 }),
+    );
+    expect(emptySwitch).toMatchObject({ discountType: 'percent', discountPercent: 0, discountFixedAmount: 0 });
+
+    expect(storedDiscountPercent(toFixed)).toBe(0);
+    expect(storedDiscountPercent(pctCharges)).toBe(15);
+    expect(restoreDiscountFields(0, 150)).toEqual({ discountType: 'fixed', discountPercent: 0, discountFixedAmount: 150 });
+    expect(restoreDiscountFields(10, 100)).toEqual({ discountType: 'percent', discountPercent: 10, discountFixedAmount: 0 });
+    expect(restoreDiscountFields(0, 0)).toEqual({ discountType: 'percent', discountPercent: 0, discountFixedAmount: 0 });
   });
 });
 

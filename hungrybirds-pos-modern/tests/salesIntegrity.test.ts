@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/lib/db';
 import { adjustCustomerForRefund, reverseCustomerSale } from '../src/lib/customers';
+import { holdOrder, readHeldOrder } from '../src/lib/held';
 import { restoreInventory, verifyStock } from '../src/lib/sales';
 import type { CartItem, Customer, Sale } from '../src/lib/db/types';
 
@@ -142,5 +143,44 @@ describe('inventory restoration & customer CRM reversal integrity', () => {
     await restoreInventory([fishLine]);
     expect(stock.get('raw_fish')).toBe(7.4);
     expect(stock.get('sauce_cup')).toBe(4);
+  });
+
+  it('round-trips fixed rupee (Rs) discounts through holdOrder and readHeldOrder', async () => {
+    let savedHeld: any = null;
+    vi.spyOn(db.heldOrders, 'add').mockImplementation(async (entry: any) => {
+      savedHeld = { ...entry, id: 77 };
+      return 77;
+    });
+    vi.spyOn(db.heldOrders, 'get').mockImplementation(async (id: number) =>
+      id === 77 ? savedHeld : undefined,
+    );
+
+    const items: CartItem[] = [{ id: 'm1', menuItemId: 'm1', name: 'Burger', price: 800, qty: 1 }];
+    const id = await holdOrder(
+      items,
+      {
+        orderType: 'DINE_IN',
+        tableNumber: 'T3',
+        discountType: 'fixed',
+        discountPercent: 0,
+        discountFixedAmount: 150,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        otherCharge: 0,
+        loyaltyPoints: 0,
+      },
+      undefined,
+      'owner',
+    );
+    expect(id).toBe(77);
+    expect(savedHeld).toMatchObject({ discountPercent: 0, discountAmount: 150, total: 650 });
+
+    const restored = await readHeldOrder(77);
+    expect(restored?.charges).toMatchObject({
+      discountType: 'fixed',
+      discountPercent: 0,
+      discountFixedAmount: 150,
+    });
   });
 });

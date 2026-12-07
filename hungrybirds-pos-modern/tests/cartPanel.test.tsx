@@ -85,4 +85,47 @@ describe('CartPanel layout for loaded website delivery orders', () => {
     const disabledMatches = html.match(/disabled=""/g) ?? [];
     expect(disabledMatches.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('renders % / Rs discount toggle and displays flat rupee savings without (0%)', () => {
+    const dealItem: CartItem = {
+      id: 'deal-1',
+      menuItemId: 'deal-1',
+      name: 'Value Deal',
+      price: 1200,
+      qty: 1,
+      isDeal: true,
+    };
+    const htmlRaw = renderToStaticMarkup(
+      <CartPanel
+        items={[...WEBSITE_ITEMS, dealItem]}
+        role="CASHIER"
+        charges={{
+          ...DELIVERY_CHARGES,
+          discountType: 'fixed',
+          discountPercent: 0,
+          discountFixedAmount: 150,
+        }}
+        customer={WEBSITE_CUSTOMER}
+        loyaltyBalance={0}
+        onChange={NOOP}
+        onCustomerChange={NOOP}
+        onQtyChange={NOOP}
+        onRemove={NOOP}
+        onClear={NOOP}
+        onCheckout={NOOP}
+        onHold={NOOP}
+        notify={NOOP}
+      />,
+    );
+    const html = htmlRaw.replaceAll('\u00a0', ' ');
+
+    expect(html).toContain('role="group" aria-label="Discount type"');
+    expect(html).toContain('aria-label="Discount amount in rupees"');
+    expect(html).toContain('value="150"');
+    expect(html).toMatch(/aria-pressed="false"[^>]*>%</);
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Rs</);
+    expect(html).toContain('-Rs 150');
+    expect(html).not.toContain('(0%)');
+    expect(html).toContain('Deals excluded');
+  });
 });

@@ -2,8 +2,8 @@ import { useId, useState } from 'react';
 import { Minus, Plus, Trash2, Pause, Printer, UtensilsCrossed, Check, SlidersHorizontal, Scale } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
-import { calculateCartTotals, cartItemCount, formatWeightKg, formatWeightShort } from '../lib/cart';
-import type { CartCharges } from '../lib/cart';
+import { calculateCartTotals, cartItemCount, formatWeightKg, formatWeightShort, switchDiscountMode } from '../lib/cart';
+import type { CartCharges, DiscountType } from '../lib/cart';
 import { formatDealComponentLabel, isDealLine } from '../lib/deals';
 import { formatAmount } from '../lib/format';
 import { CustomerPanel } from './CustomerPanel';
@@ -43,6 +43,9 @@ export function CartPanel({
   const totals = calculateCartTotals(items, charges);
   const totalUnits = cartItemCount(items);
   const { orderType, tableNumber, discountPercent, deliveryCharge } = charges;
+  const discountType: DiscountType = charges.discountType ?? 'percent';
+  const discountFixedAmount = Math.max(0, Number(charges.discountFixedAmount) || 0);
+  const hasDiscountInput = discountType === 'fixed' ? discountFixedAmount > 0 : discountPercent > 0;
 
   const heldOrders = useLive(() => db.heldOrders.toArray(), []) ?? [];
   const occupiedTables = new Set(
@@ -323,26 +326,72 @@ export function CartPanel({
             <label htmlFor="discountInput" className="text-xs font-medium text-[#273238]">
               Discount:
             </label>
-            <div className="flex items-center gap-1 bg-white rounded-[10px] border border-[#788991] px-2">
-              <input
-                id="discountInput"
-                type="number"
-                min={0}
-                max={100}
-                value={discountPercent}
-                onChange={(e) =>
-                  onChange({ ...charges, discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) })
-                }
-                className="w-14 py-1 min-h-8 text-right font-semibold text-sm border-0 focus:outline-none text-[#000000] bg-transparent tabular-nums"
-              />
-              <span className="text-xs font-medium text-[#526066]">%</span>
+            <div className="flex items-center gap-1.5">
+              <div
+                role="group"
+                aria-label="Discount type"
+                className="inline-flex rounded-[10px] border border-[#788991] bg-white p-0.5 shrink-0"
+              >
+                {(['percent', 'fixed'] as const).map((mode) => {
+                  const active = discountType === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onChange(switchDiscountMode(charges, mode, totals))}
+                      className={`px-2 py-1 text-[11px] font-semibold rounded-[8px] transition-colors ${
+                        active ? 'bg-[#2941e0] text-white' : 'text-[#526066] hover:bg-[#eff6ff]'
+                      }`}
+                    >
+                      {mode === 'percent' ? '%' : 'Rs'}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-1 bg-white rounded-[10px] border border-[#788991] px-2">
+                {discountType === 'fixed' && (
+                  <span className="text-xs font-medium text-[#526066]">Rs</span>
+                )}
+                <input
+                  id="discountInput"
+                  type="number"
+                  min={0}
+                  max={discountType === 'percent' ? 100 : undefined}
+                  step="any"
+                  aria-label={discountType === 'fixed' ? 'Discount amount in rupees' : 'Discount percentage'}
+                  value={discountType === 'fixed' ? discountFixedAmount : discountPercent}
+                  onChange={(e) => {
+                    const raw = Math.max(0, Number(e.target.value) || 0);
+                    if (discountType === 'fixed') {
+                      onChange({
+                        ...charges,
+                        discountType: 'fixed',
+                        discountPercent: 0,
+                        discountFixedAmount: raw,
+                      });
+                    } else {
+                      onChange({
+                        ...charges,
+                        discountType: 'percent',
+                        discountFixedAmount: 0,
+                        discountPercent: Math.min(100, raw),
+                      });
+                    }
+                  }}
+                  className="w-16 py-1 min-h-8 text-right font-semibold text-sm border-0 focus:outline-none text-[#000000] bg-transparent tabular-nums"
+                />
+                {discountType === 'percent' && (
+                  <span className="text-xs font-medium text-[#526066]">%</span>
+                )}
+              </div>
             </div>
           </div>
 
-          {items.some(isDealLine) && discountPercent > 0 && (
+          {items.some(isDealLine) && hasDiscountInput && (
             <p className="text-[11px] font-medium text-[#526066] bg-[#eff6ff]/70 border border-[#e0edff] px-2.5 py-1.5 rounded-[10px] tabular-nums">
               {totals.discountableSubtotal === 0
-                ? 'Deals are already discounted — order % discount applies to regular items only.'
+                ? 'Deals are already discounted — order discount applies to regular items only.'
                 : `Order discount applies to regular items only (${formatAmount(totals.discountableSubtotal)}) · Deals excluded.`}
             </p>
           )}
@@ -350,7 +399,15 @@ export function CartPanel({
           {totals.discountAmount > 0 && (
             <div className="flex justify-between items-center text-xs text-red-700 font-medium bg-red-50 border border-red-200 p-2 rounded-[10px] tabular-nums">
               <span>Saved:</span>
-              <span>-{formatAmount(totals.discountAmount)} ({discountPercent}%)</span>
+              <span>
+                {discountType === 'fixed'
+                  ? `-${formatAmount(totals.discountAmount)}${
+                      discountFixedAmount > totals.discountableSubtotal && totals.discountableSubtotal > 0
+                        ? ' (capped)'
+                        : ''
+                    }`
+                  : `-${formatAmount(totals.discountAmount)} (${discountPercent}%)`}
+              </span>
             </div>
           )}
 
