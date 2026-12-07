@@ -768,5 +768,138 @@ describe('direct customer WhatsApp bill sharing', () => {
     const plain = receiptLines(flatDiscountSale, settings);
     expect(plain.some((l) => /^Discount: -?Rs[\s\u00a0]150/.test(l) || /^Discount: Rs[\s\u00a0]-150/.test(l))).toBe(true);
     expect(plain.join('\n')).not.toContain('Discount 0%');
+
+    const wa = receiptText(flatDiscountSale, settings);
+    expect(wa).toContain('🏷️ Discount: -Rs 150');
+    expect(wa).not.toContain('Discount (0%)');
+  });
+
+  it('formats a rich, branded WhatsApp receipt with structured sections, clean spaces, and store footer', () => {
+    const richWaSale: Sale = {
+      id: 214,
+      timestamp: '2026-12-07T15:03:44.000Z',
+      orderType: 'DELIVERY',
+      serverUser: 'rehan919',
+      items: [
+        {
+          id: 'm1::Extra Cheese',
+          menuItemId: 'm1',
+          name: 'Stacker Burger (Extra Cheese)',
+          price: 700,
+          qty: 1,
+          modifiers: [{ group: 'Extras', name: 'Extra Cheese', price: 100 }],
+          note: 'No pickles',
+        },
+        {
+          id: 'deal-1',
+          menuItemId: 'deal-1',
+          name: 'Family Deal',
+          price: 1200,
+          qty: 1,
+          isDeal: true,
+          dealItems: [
+            { menuItemId: 'd1', name: '2x Zinger', qty: 1, unitPrice: 500 },
+            { menuItemId: 'd2', name: '1.5L Drink', qty: 1, unitPrice: 250 },
+          ],
+        },
+        {
+          id: 'fish::wt:1.5:1',
+          menuItemId: 'fish',
+          name: 'Grilled Fish',
+          price: 2700,
+          qty: 1,
+          weightKg: 1.5,
+          unitRate: 1800,
+        },
+      ],
+      subtotal: 4600,
+      discountPercent: 10,
+      discountAmount: 100,
+      loyaltyRedeemPoints: 25,
+      loyaltyDiscount: 25,
+      deliveryCharge: 50,
+      packingCharge: 0,
+      taxPercent: 0,
+      taxAmount: 0,
+      otherCharge: 0,
+      total: 4525,
+      payments: [{ method: 'Cash', amount: 4525, cashGiven: 4525, change: 0 }],
+      totalReceived: 4525,
+      totalChange: 0,
+      deliveryInfo: { name: 'Ahsan Sab', phone: '0309 2612601', address: 'Al Raheem Phase 5' },
+    };
+
+    const msg = receiptText(richWaSale, {
+      ...settings,
+      qrUrl: 'https://maps.app.goo.gl/hb123',
+      qrLabel: 'Rate us on Google',
+    });
+
+    // Zero non-breaking spaces in WhatsApp message text
+    expect(msg).not.toContain('\u00a0');
+    expect(msg.startsWith('*Hungry Birds Restaurant*\n_Fresh · Crispy · Made to Order_\n')).toBe(true);
+    expect(msg).toContain('🧾 *ORDER RECEIPT* · *#HBR-214*');
+    expect(msg).toContain('🛵 *Delivery Order*');
+    expect(msg).toContain('👤 Cashier: rehan919');
+    expect(msg).toContain('📍 *Delivery Details*\n• Name: Ahsan Sab\n• Phone: 0309 2612601\n• Address: Al Raheem Phase 5');
+    expect(msg).toContain('1. *Stacker Burger* × 1 — *Rs 700*\n   _+ Extra Cheese_\n   _Note: No pickles_');
+    expect(msg).not.toContain('(Extra Cheese)');
+    expect(msg).toContain('2. *Family Deal* × 1 — *Rs 1,200*');
+    expect(msg).toContain('   ↳');
+    expect(msg).toContain('3. *Grilled Fish* (1.5 kg × Rs 1,800/kg) — *Rs 2,700*');
+    expect(msg).toContain('🏷️ Discount (10%): -Rs 100');
+    expect(msg).toContain('🎁 Loyalty (25 pts): -Rs 25');
+    expect(msg).toContain('🛵 Delivery: Rs 50');
+    expect(msg).toContain('💰 *TOTAL: Rs 4,525*');
+    // Exact cash payment omits redundant Cash Received line
+    expect(msg).toContain('✅ *Paid via Cash:* Rs 4,525');
+    expect(msg).not.toContain('Cash Received:');
+    // Includes online payment details, store contact, review link, and thank-you
+    expect(msg).toContain('💳 *Online Payment*\n• Jazzcash/Easypaisa: 0325-7867774\n• Account Title: Zeeshan Shafiq');
+    expect(msg).toContain('📞 *For Delivery Contact:* 0325-7867774');
+    expect(msg).toContain('⭐ *Rate us on Google:* https://maps.app.goo.gl/hb123');
+    expect(msg).toContain('🙏 _Thank you for ordering delivery!_');
+  });
+
+  it('includes cash change, split tenders, dine-in table badge, and respects section toggles in WhatsApp receipts', () => {
+    const splitDineIn: Sale = {
+      ...sale,
+      id: 99,
+      orderType: 'DINE_IN',
+      tableNumber: 'T4',
+      deliveryInfo: undefined,
+      customer: { name: 'Bilal', phone: '03211234567' },
+      discountPercent: 0,
+      discountAmount: 0,
+      deliveryCharge: 0,
+      total: 1450,
+      payments: [
+        { method: 'Cash', amount: 1000, cashGiven: 1500, change: 500 },
+        { method: 'Online', amount: 450 },
+      ],
+      totalReceived: 1950,
+      totalChange: 500,
+    };
+
+    const full = receiptText(splitDineIn, settings);
+    expect(full).toContain('🍽️ *Dine In · Table T4*');
+    expect(full).toContain('👤 *Customer Details*\n• Name: Bilal\n• Phone: 03211234567');
+    expect(full).toContain('✅ *Payments Received*\n• Cash: Rs 1,000\n   _Cash Received: Rs 1,500 · Change: Rs 500_\n• Online: Rs 450');
+
+    const minimal = receiptText(splitDineIn, {
+      ...settings,
+      printOrderDetails: false,
+      printDeliveryDetails: false,
+      printItemPrices: false,
+      printTotals: false,
+      printPayments: false,
+      printFooter: false,
+    });
+    expect(minimal).not.toContain('ORDER RECEIPT');
+    expect(minimal).not.toContain('Customer Details');
+    expect(minimal).not.toContain('— *Rs');
+    expect(minimal).not.toContain('TOTAL:');
+    expect(minimal).not.toContain('Payments Received');
+    expect(minimal).not.toContain('For Delivery Contact');
   });
 });

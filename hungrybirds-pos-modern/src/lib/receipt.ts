@@ -165,6 +165,34 @@ function discountRowLabel(sale: Pick<Sale, 'discountPercent'>, style: 'parens' |
   return style === 'plain' ? `Discount ${pct}%` : `Discount (${pct}%)`;
 }
 
+function waAmount(value: number): string {
+  return formatAmount(value).replace(/\u00a0/g, ' ');
+}
+
+function formatWhatsAppTimestamp(
+  value: string | number | Date,
+  dateFormat: PrinterSettings['dateFormat'],
+): string {
+  if (dateFormat !== 'locale') return formatDate(value, dateFormat);
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value ?? '');
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = pad(d.getDate());
+  const mon = MONTHS[d.getMonth()] || 'Jan';
+  const year = d.getFullYear();
+  const rawHours = d.getHours();
+  const period = rawHours >= 12 ? 'PM' : 'AM';
+  const hours12 = rawHours % 12 || 12;
+  const mins = pad(d.getMinutes());
+  return `${day} ${mon} ${year} · ${hours12}:${mins} ${period}`;
+}
+
+function formatWhatsAppOrderType(orderType: Sale['orderType'], tableNumber?: string): string {
+  if (orderType === 'DELIVERY') return '🛵 *Delivery Order*';
+  if (orderType === 'TAKEAWAY') return '🛍️ *Takeaway Order*';
+  return tableNumber ? `🍽️ *Dine In · Table ${tableNumber}*` : '🍽️ *Dine In · Counter*';
+}
+
 /**
  * Encodes the sale into raw ESC/POS bytes (80mm = 47 cols, 58mm = 31 cols)
  * with clean white-background typography, ruled order-type & total sections,
@@ -732,9 +760,151 @@ export function receiptLines(sale: Sale, settings: PrinterSettings = DEFAULT_PRI
   return lines;
 }
 
-/** Plain text for navigator.share, which WhatsApp renders as a message. */
+/** Branded, structured WhatsApp receipt message for direct customer sharing and navigator.share. */
 export function receiptText(sale: Sale, settings: PrinterSettings = DEFAULT_PRINTER_SETTINGS): string {
-  return [`*${settings.headerText || RESTAURANT.name}*`, ...receiptLines(sale, settings)].join('\n');
+  const profile = resolveReceiptProfile(settings);
+  const rule = '━━━━━━━━━━━━━━━━━━━━';
+  const lightRule = '┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄';
+  const blocks: string[] = [];
+
+  const header: string[] = [`*${profile.name}*`];
+  if (profile.tagline) header.push(`_${profile.tagline}_`);
+  header.push(rule);
+  blocks.push(header.join('\n'));
+
+  if (settings.printOrderDetails) {
+    blocks.push(
+      [
+        `🧾 *ORDER RECEIPT* · *#HBR-${sale.id ?? ''}*`,
+        formatWhatsAppOrderType(sale.orderType, sale.tableNumber),
+        `📅 ${formatWhatsAppTimestamp(sale.timestamp, settings.dateFormat)}`,
+        `👤 Cashier: ${sale.serverUser || 'Staff'}`,
+      ].join('\n'),
+    );
+  }
+
+  const cust =
+    sale.deliveryInfo?.phone || sale.deliveryInfo?.name || sale.deliveryInfo?.address
+      ? sale.deliveryInfo
+      : sale.customer;
+  if (settings.printDeliveryDetails && cust && (cust.name || cust.phone || cust.address)) {
+    const custLines: string[] = [
+      sale.orderType === 'DELIVERY' ? '📍 *Delivery Details*' : '👤 *Customer Details*',
+    ];
+    if (cust.name) custLines.push(`• Name: ${cust.name}`);
+    if (cust.phone) custLines.push(`• Phone: ${cust.phone}`);
+    if (cust.address) custLines.push(`• Address: ${cust.address}`);
+    blocks.push(custLines.join('\n'));
+  }
+
+  const itemLines: string[] = ['🍽️ *Order Items*'];
+  (sale.items || []).forEach((item, idx) => {
+    const { baseName, modifiers, note } = splitItemDisplay(item);
+    const isWeighted = Boolean(item.weightKg && item.unitRate);
+    const lineTotal = Number(item.price) * Number(item.qty);
+    const qtyPart = isWeighted
+      ? `(${formatWeightKg(item.weightKg!)} × ${waAmount(item.unitRate!)}/kg)`
+      : `× ${item.qty}`;
+    const headline = settings.printItemPrices
+      ? `${idx + 1}. *${baseName}* ${qtyPart} — *${waAmount(lineTotal)}*`
+      : `${idx + 1}. *${baseName}* ${qtyPart}`;
+    itemLines.push(headline);
+    if (item.dealItems?.length) {
+      for (const comp of item.dealItems) {
+        itemLines.push(`   ↳ ${formatDealComponentLabel(comp, 1)}`);
+      }
+    }
+    if (modifiers.length) itemLines.push(`   _+ ${modifiers.join(', ')}_`);
+    if (note) itemLines.push(`   _Note: ${note}_`);
+    if (item.refundedQty) itemLines.push(`   _⚠️ Refunded: ${item.refundedQty}_`);
+  });
+  blocks.push(itemLines.join('\n'));
+
+  if (settings.printTotals) {
+    const hasAdjustments = Boolean(
+      sale.discountAmount ||
+      sale.loyaltyDiscount ||
+      sale.deliveryCharge ||
+      sale.packingCharge ||
+      sale.taxAmount ||
+      sale.otherCharge,
+    );
+    const totalLines: string[] = [];
+    if (hasAdjustments) {
+      totalLines.push(lightRule);
+      totalLines.push(`Subtotal: ${waAmount(sale.subtotal)}`);
+      if (sale.discountAmount) {
+        totalLines.push(`🏷️ ${discountRowLabel(sale, 'parens')}: -${waAmount(sale.discountAmount)}`);
+      }
+      if (sale.loyaltyDiscount) {
+        const loyaltyLabel = sale.loyaltyRedeemPoints
+          ? `Loyalty (${sale.loyaltyRedeemPoints} pts)`
+          : 'Loyalty Discount';
+        totalLines.push(`🎁 ${loyaltyLabel}: -${waAmount(sale.loyaltyDiscount)}`);
+      }
+      if (sale.deliveryCharge) totalLines.push(`🛵 Delivery: ${waAmount(sale.deliveryCharge)}`);
+      if (sale.packingCharge) totalLines.push(`📦 Packing: ${waAmount(sale.packingCharge)}`);
+      if (sale.taxAmount) totalLines.push(`Tax (${sale.taxPercent || 0}%): ${waAmount(sale.taxAmount)}`);
+      if (sale.otherCharge) totalLines.push(`Other Charges: ${waAmount(sale.otherCharge)}`);
+    }
+    totalLines.push(rule);
+    totalLines.push(`💰 *TOTAL: ${waAmount(sale.total)}*`);
+    totalLines.push(rule);
+    if (sale.refundedAmount) {
+      totalLines.push(`↩️ *Refunded (${sale.refundStatus || 'PARTIAL'}):* -${waAmount(sale.refundedAmount)}`);
+    }
+    blocks.push(totalLines.join('\n'));
+  }
+
+  const payments = sale.payments || [];
+  if (settings.printPayments && payments.length > 0) {
+    const payLines: string[] = [];
+    const statusIcon = sale.refundStatus === 'FULL' ? '↩️' : '✅';
+    if (payments.length === 1) {
+      const p = payments[0];
+      const label = sale.refundStatus === 'FULL' ? `*Refunded (${p.method}):*` : `*Paid via ${p.method}:*`;
+      payLines.push(`${statusIcon} ${label} ${waAmount(p.amount)}`);
+      if (p.method === 'Cash' && (Number(p.change) > 0 || (p.cashGiven != null && p.cashGiven > p.amount))) {
+        const parts: string[] = [];
+        if (p.cashGiven != null) parts.push(`Cash Received: ${waAmount(p.cashGiven)}`);
+        if (Number(p.change) > 0) parts.push(`Change: ${waAmount(Number(p.change))}`);
+        if (parts.length) payLines.push(`   _${parts.join(' · ')}_`);
+      }
+    } else {
+      payLines.push(sale.refundStatus === 'FULL' ? '↩️ *Payments (Refunded)*' : '✅ *Payments Received*');
+      for (const p of payments) {
+        payLines.push(`• ${p.method}: ${waAmount(p.amount)}`);
+        if (p.method === 'Cash' && (Number(p.change) > 0 || (p.cashGiven != null && p.cashGiven > p.amount))) {
+          const parts: string[] = [];
+          if (p.cashGiven != null) parts.push(`Cash Received: ${waAmount(p.cashGiven)}`);
+          if (Number(p.change) > 0) parts.push(`Change: ${waAmount(Number(p.change))}`);
+          if (parts.length) payLines.push(`   _${parts.join(' · ')}_`);
+        }
+      }
+    }
+    blocks.push(payLines.join('\n'));
+  }
+
+  if (settings.printFooter) {
+    const hasAccount = Boolean(profile.accountMethod || profile.accountNumber || profile.accountTitle);
+    if (hasAccount) {
+      const acctLines: string[] = ['💳 *Online Payment*'];
+      const methodAndNumber = [profile.accountMethod, profile.accountNumber].filter(Boolean).join(': ');
+      if (methodAndNumber) acctLines.push(`• ${methodAndNumber}`);
+      if (profile.accountTitle) acctLines.push(`• Account Title: ${profile.accountTitle}`);
+      blocks.push(acctLines.join('\n'));
+    }
+
+    const footerLines: string[] = [];
+    if (profile.phone) footerLines.push(`📞 *For Delivery Contact:* ${profile.phone}`);
+    const address = [profile.addressLine1, profile.addressLine2].filter(Boolean).join(', ');
+    if (address) footerLines.push(`📍 ${address}`);
+    if (profile.qrUrl) footerLines.push(`⭐ *${profile.qrLabel}:* ${profile.qrUrl}`);
+    footerLines.push(`🙏 _${settings.footerText?.trim() || defaultThankYou(sale.orderType)}_`);
+    blocks.push(footerLines.join('\n'));
+  }
+
+  return blocks.join('\n\n');
 }
 
 function escapeHtml(value: unknown): string {
