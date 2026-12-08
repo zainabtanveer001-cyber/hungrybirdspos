@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 40 (Owner-Only Instant Cart Price & Profit/Loss Attribution)
+- **Current Phase:** Phase 3 Complete — Slice 41 (Permanent Shift Archives, Order History & Customer CRM Retention)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-08
 
@@ -121,12 +121,17 @@
   - **Dedicated Cart Controls & Clean Receipts (`src/components/InstantPriceModal.tsx`, `src/components/CartPanel.tsx`, `src/App.tsx`):** Added an Owner-only **`Instant Price`** bar button in `CartPanel` plus per-row **`Price`** buttons and live `Was Rs ... · +Profit / -Loss` badges (completely hidden for Manager, Cashier & Waiter); wired `InstantPriceModal` on both mobile and desktop carts with `INSTANT_PRICE_UPDATED` audit logging while keeping saved Menu/Website catalog prices and customer HTML/ESC-POS/WhatsApp receipts completely clean (no internal profit/loss or note leakage).
   - **Profit & Loss + Shift Summary Attribution (`src/lib/analytics.ts`, `src/components/ProfitLossModal.tsx`, `src/lib/shift.ts`, `src/components/ShiftSummaryModal.tsx`):** Added dedicated `Instant Price Profit & Loss` cards showing `Price Profit (+above menu)`, `Price Loss (-below menu)`, `Net Price Variance`, and adjusted item/order counts without double-counting actual cash revenue or net profit.
   - Added 7 unit & SSR regression tests across `tests/priceOverride.test.ts` (4) and `tests/priceOverrideUi.test.tsx` (3).
+- **Slice 41 — Permanent Shift Archives, Complete Order History & Customer CRM Retention:**
+  - **Non-Destructive Permanent Shift Closing & Linking (`src/lib/db/types.ts`, `src/lib/shift.ts`):** Added optional `shiftId` to `Sale`, removed the old 50-record cap on `CLOSED_SHIFT_REPORTS_KEY`, stamped `shift.id` and `lockedCost` onto every sale belonging to the closing shift while keeping every sale and customer permanently in IndexedDB + Firestore (`sales` & `customers`), and enriched `ClosedShiftRecord` with permanent snapshot breakdowns (`dineIn`, `takeaway`, `delivery`, `totalDiscounts`, `discountedOrderCount`, `discountsByStaff`, `priceOverrides`, `categorySales`, `consumedCost`, `grossProfit`, `shiftExpenses`, `netProfit`, `uniqueCustomerCount`). Added pure `getSalesForShift()` and `getCurrentShiftSales()` helpers supporting both `sale.shiftId` and legacy `[startedAt, closedAt]` timestamp ranges.
+  - **Customer Phone Normalization & Auto-Reconciliation (`src/lib/customers.ts`, `src/lib/auth.ts`, `src/lib/sync.ts`):** Fixed `normalizePhone()` to strip spaces, dashes, and `+` (`0309 2612601` → `03092612601`) while preserving 5–15 digit validation; added `saleCustomerPhone`, `saleCustomerName`, `buildShiftCustomers()`, and `reconcileCustomersFromSales()` on app startup and cloud sales pull so missing CRM profiles across historical shifts and devices are automatically rebuilt without overwriting manual CRM edits or loyalty balances.
+  - **Permanent Archive Drill-Down & Full History UI (`src/components/ClosedShiftDetailView.tsx`, `src/components/ShiftSummaryModal.tsx`, `src/components/CustomersModal.tsx`, `src/components/SalesHistoryModal.tsx`):** Replaced the 12-item UI slice with a searchable full `Permanent Closed Shifts Archive` for `OWNER` and `MANAGER` (retaining blind close for `CASHIER`/`WAITER`); added clickable `ClosedShiftDetailView` (`Summary`, `Orders (N)`, and `Customers (M)` tabs with receipt Reprint, WhatsApp Share, and 1-click `Export Shift CSV`); added normalized phone search, permanent count badge, fixed order lookup, and `Export CSV` to `CustomersModal`; added Shift filter (`All Shifts`, `Current Active Shift`, plus every closed shift), delivery customer search, `Shift ID`/`Customer Name`/`Customer Phone` columns in Orders CSV export, and `Load 20 more` / `Show all` pagination to `SalesHistoryModal`.
+  - Added 8 unit & SSR tests across `tests/shiftArchive.test.ts` (4) and `tests/shiftArchiveUi.test.tsx` (4), and updated `tests/modifiers.test.ts` for digit-stripping `normalizePhone()`.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **32 passed (32)** test files, **203 passed (203)** tests.
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
-- Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
+- `cd hungrybirds-pos-modern && npm test` → **34 passed (34)** test files, **211 passed (211)** tests.
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2013 modules transformed.`, `✓ built in 1.73s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on `121` files).
+- Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
 
@@ -139,7 +144,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 203 Vitest unit & regression tests
+npm test          # Run 211 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
