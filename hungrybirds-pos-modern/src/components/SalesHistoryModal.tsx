@@ -10,6 +10,7 @@ import { deleteSale } from '../lib/sync';
 import { formatAmount } from '../lib/format';
 import { refundableTotal } from '../lib/refunds';
 import { printReceipt, getSaleSharePhone, shareReceipt } from '../lib/receipt';
+import { getClosedShiftReports, getCurrentShiftSales, getSalesForShift, getShiftStart } from '../lib/shift';
 import { computeCategoryBreakdown, computeSaleCategoryShares } from '../lib/categoryAnalytics';
 import { downloadCsv, datedFilename } from '../lib/export';
 import { Modal } from './Modal';
@@ -17,7 +18,7 @@ import { OwnerPinModal } from './OwnerPinModal';
 import { RefundModal } from './RefundModal';
 import type { Sale, UserRole } from '../lib/db/types';
 
-const VISIBLE = 20;
+const PAGE_SIZE = 20;
 
 export function SalesHistoryModal({ role, username, onClose, onReopen, notify, hasCartItems = false }: {
   role: UserRole;
@@ -30,9 +31,13 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
   const rawSales = useLive(() => db.sales.toArray(), []);
   const rawMenu = useLive(() => db.menu.toArray(), []);
   const rawCategories = useLive(() => db.categories.toArray(), []);
+  const rawClosedShifts = useLive(() => getClosedShiftReports(), []);
+  const rawShiftStart = useLive(() => getShiftStart(), []);
 
   const [search, setSearch] = useState('');
+  const [selectedShiftId, setSelectedShiftId] = useState('ALL');
   const [selectedCategory, setSelectedCategory] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [confirming, setConfirming] = useState<number | null>(null);
   const [confirmReopen, setConfirmReopen] = useState<number | null>(null);
@@ -46,36 +51,62 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
   const sales = useMemo(() => rawSales ?? [], [rawSales]);
   const menu = useMemo(() => rawMenu ?? [], [rawMenu]);
   const categories = useMemo(() => rawCategories ?? [], [rawCategories]);
+  const closedShifts = useMemo(() => rawClosedShifts ?? [], [rawClosedShifts]);
+  const currentShiftStart = rawShiftStart ?? '';
 
   const menuById = useMemo(() => new Map(menu.map((m) => [m.id, m])), [menu]);
   const categoryNameById = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
 
+  const shiftFiltered = useMemo(() => {
+    if (selectedShiftId === 'ALL') return sales;
+    if (selectedShiftId === 'CURRENT') return getCurrentShiftSales(sales, currentShiftStart);
+    const matchedShift = closedShifts.find((s) => s.id === selectedShiftId);
+    return matchedShift ? getSalesForShift(sales, matchedShift) : sales;
+  }, [sales, selectedShiftId, currentShiftStart, closedShifts]);
+
   const searchFiltered = useMemo(() => {
     const query = search.trim().toLowerCase().replace(/^order\s*#?|^#/, '');
-    return sales
+    const digitQuery = search.replace(/\D/g, '');
+    return shiftFiltered
       .filter((s) => {
         if (!query) return true;
-        return [String(s.id), s.customer?.name, s.customer?.phone, s.deliveryInfo?.phone, (s.items || []).map((i) => i.name).join(' ')]
-          .some((value) => String(value || '').toLowerCase().includes(query));
+        const textMatch = [
+          String(s.id),
+          s.customer?.name,
+          s.deliveryInfo?.name,
+          s.customer?.phone,
+          s.deliveryInfo?.phone,
+          s.deliveryInfo?.address,
+          (s.items || []).map((i) => i.name).join(' '),
+        ].some((value) => String(value || '').toLowerCase().includes(query));
+        if (textMatch) return true;
+        if (digitQuery.length >= 3) {
+          const custDigits = `${s.customer?.phone || ''} ${s.deliveryInfo?.phone || ''}`.replace(/\D/g, '');
+          return custDigits.includes(digitQuery);
+        }
+        return false;
       })
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [sales, search]);
+  }, [shiftFiltered, search]);
 
   const categoryBreakdown = useMemo(
     () => computeCategoryBreakdown(searchFiltered, menu, categories),
     [searchFiltered, menu, categories],
   );
 
-  const visible = useMemo(() => {
-    const list = selectedCategory
-      ? searchFiltered.filter((sale) =>
-          computeSaleCategoryShares(sale, menuById, categoryNameById).some(
-            (share) => share.categoryId === selectedCategory && share.unitsSold > 0,
-          ),
-        )
-      : searchFiltered;
-    return list.slice(0, VISIBLE);
-  }, [searchFiltered, selectedCategory, menuById, categoryNameById]);
+  const matchingSales = useMemo(
+    () =>
+      selectedCategory
+        ? searchFiltered.filter((sale) =>
+            computeSaleCategoryShares(sale, menuById, categoryNameById).some(
+              (share) => share.categoryId === selectedCategory && share.unitsSold > 0,
+            ),
+          )
+        : searchFiltered,
+    [searchFiltered, selectedCategory, menuById, categoryNameById],
+  );
+
+  const visible = useMemo(() => matchingSales.slice(0, visibleLimit), [matchingSales, visibleLimit]);
 
   const [pendingAction, setPendingAction] = useState('This action needs owner authorization.');
 
@@ -134,22 +165,21 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
   }
 
   function exportCsv() {
-    const targetSales = selectedCategory
-      ? searchFiltered.filter((sale) =>
-          computeSaleCategoryShares(sale, menuById, categoryNameById).some(
-            (sh) => sh.categoryId === selectedCategory && sh.unitsSold > 0,
-          ),
-        )
-      : searchFiltered;
+    const targetSales = matchingSales;
     const rows = [...targetSales]
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
       .map((sale) => {
         const shares = computeSaleCategoryShares(sale, menuById, categoryNameById);
+        const custName = sale.deliveryInfo?.name || sale.customer?.name || '';
+        const custPhone = sale.deliveryInfo?.phone || sale.customer?.phone || '';
         return [
           sale.id ?? '',
+          sale.shiftId || 'Current / Unclosed',
           new Date(sale.timestamp).toLocaleString(),
           sale.serverUser || '',
           sale.orderType,
+          custName,
+          custPhone,
           (sale.items || []).map((i) => `${i.name} x${i.qty}`).join('; '),
           shares.map((sh) => `${sh.categoryName}: Rs ${sh.netRevenue.toFixed(2)} (${sh.unitsSold}x)`).join('; '),
           sale.subtotal.toFixed(2),
@@ -168,7 +198,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
       });
     downloadCsv(
       datedFilename('Sales_Export'),
-      ['Order ID', 'Date', 'Server', 'Order Type', 'Items', 'Category Breakdown', 'Subtotal', 'Discount %', 'Discount Amount',
+      ['Order ID', 'Shift ID', 'Date', 'Server', 'Order Type', 'Customer Name', 'Customer Phone', 'Items', 'Category Breakdown', 'Subtotal', 'Discount %', 'Discount Amount',
         'Delivery Charge', 'Packing Charge', 'Tax %', 'Tax Amount', 'Other Charges', 'Total',
         'Refunded Amount', 'Refund Status', 'Payment Methods'],
       rows,
@@ -211,12 +241,33 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search order #, customer or item..."
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setVisibleLimit(PAGE_SIZE);
+                }}
+                placeholder="Search order #, customer, phone or item..."
                 aria-label="Search sales"
                 className="w-full pl-10 pr-4 h-10 text-sm border border-[#788991] rounded-[10px] bg-white text-[#000000] placeholder:text-[#616f75] focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0]"
               />
             </div>
+            <select
+              value={selectedShiftId}
+              onChange={(e) => {
+                setSelectedShiftId(e.target.value);
+                setVisibleLimit(PAGE_SIZE);
+                setSelected(new Set());
+              }}
+              aria-label="Filter orders by shift"
+              className="h-10 px-3 text-xs font-medium border border-[#788991] rounded-[10px] bg-white text-[#000000] max-w-full sm:max-w-[230px] focus:outline-none focus:ring-2 focus:ring-[#2941e0]"
+            >
+              <option value="ALL">All Shifts ({sales.length})</option>
+              <option value="CURRENT">Current Active Shift</option>
+              {closedShifts.map((shift) => (
+                <option key={shift.id} value={shift.id}>
+                  {new Date(shift.closedAt).toLocaleDateString()} · {shift.closedBy} ({shift.orderCount})
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               onClick={exportCsv}
@@ -508,6 +559,33 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                   </article>
                 );
               })}
+            </div>
+          )}
+
+          {matchingSales.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#e0edff] text-xs text-[#526066]">
+              <span className="tabular-nums">
+                Showing <strong className="text-[#000000]">{visible.length}</strong> of{' '}
+                <strong className="text-[#000000]">{matchingSales.length}</strong> orders
+              </span>
+              {matchingSales.length > visible.length && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+                    className="px-3 min-h-8 rounded-[8px] border border-[#788991] bg-white hover:bg-[#eff6ff] hover:border-[#2941e0] font-semibold text-[#273238] transition"
+                  >
+                    Load {Math.min(PAGE_SIZE, matchingSales.length - visible.length)} more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit(matchingSales.length)}
+                    className="px-3 min-h-8 rounded-[8px] border border-[#2941e0] bg-[#eff6ff] hover:bg-[#2941e0] text-[#2941e0] hover:text-white font-semibold transition"
+                  >
+                    Show all ({matchingSales.length})
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -1,13 +1,18 @@
 import { useState } from 'react';
+import { ChevronRight, Search } from 'lucide-react';
+import { db } from '../lib/db';
 import {
   buildShiftReport,
   closeShift,
   computeDrawerVariance,
   getClosedShiftReports,
+  getSalesForShift,
 } from '../lib/shift';
+import type { ClosedShiftRecord } from '../lib/shift';
 import { formatStockQty } from '../lib/inventory';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
+import { ClosedShiftDetailView } from './ClosedShiftDetailView';
 import { Modal } from './Modal';
 import type { UserRole } from '../lib/db/types';
 
@@ -26,11 +31,24 @@ export function ShiftSummaryModal({
 }) {
   const report = useLive(() => buildShiftReport(), []) ?? null;
   const closedReports = useLive(() => getClosedShiftReports(), []) ?? [];
+  const allSales = useLive(() => db.sales.toArray(), []) ?? [];
+  const menu = useLive(() => db.menu.toArray(), []) ?? [];
+  const categories = useLive(() => db.categories.toArray(), []) ?? [];
   const [fallbackTime] = useState(() => Date.now());
   const [confirmingClose, setConfirmingClose] = useState(false);
   const [countedInput, setCountedInput] = useState('');
   const [closeNote, setCloseNote] = useState('');
   const [closing, setClosing] = useState(false);
+  const [selectedShift, setSelectedShift] = useState<ClosedShiftRecord | null>(null);
+  const [shiftSearch, setShiftSearch] = useState('');
+
+  const canInspectHistory = !role || role === 'OWNER' || role === 'MANAGER';
+  const shiftQuery = shiftSearch.trim().toLowerCase();
+  const filteredClosedReports = closedReports.filter((entry) => {
+    if (!shiftQuery) return true;
+    const label = `${entry.closedBy} ${entry.role || ''} ${entry.note || ''} ${new Date(entry.startedAt).toLocaleString()} ${new Date(entry.closedAt).toLocaleString()}`.toLowerCase();
+    return label.includes(shiftQuery);
+  });
 
   async function handleConfirmClose() {
     setClosing(true);
@@ -54,12 +72,12 @@ export function ShiftSummaryModal({
 
   return (
     <Modal
-      title="Shift Summary"
+      title={selectedShift && canInspectHistory ? 'Archived Shift Details' : 'Shift Summary'}
       onClose={onClose}
       wide
       closeDisabled={closing}
       footer={
-        confirmingClose ? (
+        selectedShift && canInspectHistory ? undefined : confirmingClose ? (
           <div className="space-y-2.5">
             <p className="text-xs font-medium text-[#273238]">
               End the current shift? Active-shift ingredient costs will lock permanently and opening cash will reset.
@@ -127,7 +145,19 @@ export function ShiftSummaryModal({
       }
     >
       <div className="space-y-3.5">
-        <section className="p-3.5 rounded-2xl bg-[#f8fafd] border border-[#e0edff] text-xs text-[#526066] space-y-1">
+        {selectedShift && canInspectHistory ? (
+          <ClosedShiftDetailView
+            shift={selectedShift}
+            shiftOrders={getSalesForShift(allSales, selectedShift)}
+            menu={menu}
+            categories={categories}
+            username={username}
+            onBack={() => setSelectedShift(null)}
+            notify={notify}
+          />
+        ) : (
+          <>
+            <section className="p-3.5 rounded-2xl bg-[#f8fafd] border border-[#e0edff] text-xs text-[#526066] space-y-1">
           <Row label="Opened by" value={username} />
           <Row label="Shift start" value={new Date(report?.startedAt ?? fallbackTime).toLocaleString()} />
           <Row label="Opening cash" value={formatAmount(report?.openingCash ?? 0)} />
@@ -295,13 +325,30 @@ export function ShiftSummaryModal({
           </div>
         </section>
 
-        <section className="pt-3 border-t border-[#e0edff] space-y-2">
-          <Caption>Blind Cash Drops &amp; Closed Shift History</Caption>
-          {closedReports.length === 0 ? (
-            <p className="text-xs text-[#616f75] py-2">No closed shift drawer counts recorded yet.</p>
+        <section className="pt-3 border-t border-[#e0edff] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Caption>Permanent Closed Shifts Archive ({closedReports.length})</Caption>
+            {closedReports.length > 0 && (
+              <div className="relative w-full sm:w-56">
+                <Search className="w-3.5 h-3.5 text-[#526066] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden />
+                <input
+                  type="text"
+                  value={shiftSearch}
+                  onChange={(e) => setShiftSearch(e.target.value)}
+                  placeholder="Filter by date or staff..."
+                  aria-label="Filter closed shifts"
+                  className="w-full pl-8 pr-3 h-8 text-xs border border-[#788991] rounded-[8px] bg-white text-[#000000] focus:outline-none focus:ring-2 focus:ring-[#2941e0]"
+                />
+              </div>
+            )}
+          </div>
+          {filteredClosedReports.length === 0 ? (
+            <p className="text-xs text-[#616f75] py-2">
+              {closedReports.length === 0 ? 'No closed shift drawer counts recorded yet.' : 'No closed shifts match your filter.'}
+            </p>
           ) : (
-            <ul className="space-y-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
-              {closedReports.slice(0, 12).map((entry) => {
+            <ul className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar pr-1">
+              {filteredClosedReports.map((entry) => {
                 const { status, variance } = computeDrawerVariance(entry.expectedDrawerCash, entry.countedCash);
                 const badgeClass =
                   status === 'EXACT'
@@ -316,39 +363,59 @@ export function ShiftSummaryModal({
                       ? `+${formatAmount(variance)} Over`
                       : `-${formatAmount(Math.abs(variance))} Short`;
                 return (
-                  <li key={entry.id} className="p-3 bg-[#f8fafd] border border-[#e0edff] rounded-[12px] text-xs space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-semibold text-[#000000]">{entry.closedBy}</span>
-                        {entry.role && <span className="text-[#526066]"> ({entry.role})</span>}
-                        <span className="text-[#526066]"> · {new Date(entry.closedAt).toLocaleString()}</span>
+                  <li key={entry.id}>
+                    <button
+                      type="button"
+                      disabled={!canInspectHistory}
+                      onClick={() => canInspectHistory && setSelectedShift(entry)}
+                      aria-label={`Inspect shift closed by ${entry.closedBy} on ${new Date(entry.closedAt).toLocaleDateString()}`}
+                      className="w-full text-left p-3 bg-[#f8fafd] hover:bg-[#eff6ff]/70 border border-[#e0edff] hover:border-[#2941e0] rounded-[12px] text-xs space-y-1.5 transition disabled:opacity-75 disabled:hover:border-[#e0edff]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-[#000000]">{entry.closedBy}</span>
+                          {entry.role && <span className="text-[#526066]"> ({entry.role})</span>}
+                          <span className="text-[#526066]"> · {new Date(entry.closedAt).toLocaleString()}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-[88px] border tabular-nums ${badgeClass}`}>
+                            {badgeLabel}
+                          </span>
+                          {canInspectHistory && <ChevronRight className="w-4 h-4 text-[#2941e0]" aria-hidden />}
+                        </div>
                       </div>
-                      <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-[88px] border tabular-nums ${badgeClass}`}>
-                        {badgeLabel}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 text-[11px] text-[#526066] tabular-nums">
-                      <div>Expected: <strong className="text-[#000000]">{formatAmount(entry.expectedDrawerCash)}</strong></div>
-                      <div>Counted: <strong className="text-[#000000]">{formatAmount(entry.countedCash)}</strong></div>
-                      <div>Sales ({entry.orderCount}): <strong className="text-[#000000]">{formatAmount(entry.totalSales)}</strong></div>
-                    </div>
-                    {entry.denominations && Object.keys(entry.denominations).length > 0 && (
-                      <p className="text-[11px] text-[#526066] tabular-nums">
-                        Notes: {Object.entries(entry.denominations)
-                          .map(([d, q]) => `Rs ${d}×${q}`)
-                          .join(', ')}
-                        {entry.looseCoins ? ` + Rs ${entry.looseCoins} coins` : ''}
-                      </p>
-                    )}
-                    {entry.note && (
-                      <p className="text-[11px] text-[#273238] italic">Note: {entry.note}</p>
-                    )}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-[#526066] tabular-nums">
+                        <div>Expected: <strong className="text-[#000000]">{formatAmount(entry.expectedDrawerCash)}</strong></div>
+                        <div>Counted: <strong className="text-[#000000]">{formatAmount(entry.countedCash)}</strong></div>
+                        <div>Sales ({entry.orderCount}): <strong className="text-[#000000]">{formatAmount(entry.totalSales)}</strong></div>
+                        <div>
+                          {entry.netProfit !== undefined ? (
+                            <>Profit: <strong className={entry.netProfit >= 0 ? 'text-emerald-800' : 'text-red-700'}>{formatAmount(entry.netProfit)}</strong></>
+                          ) : (
+                            <span className="text-[#2941e0] font-semibold">View Orders &amp; Customers →</span>
+                          )}
+                        </div>
+                      </div>
+                      {entry.denominations && Object.keys(entry.denominations).length > 0 && (
+                        <p className="text-[11px] text-[#526066] tabular-nums">
+                          Notes: {Object.entries(entry.denominations)
+                            .map(([d, q]) => `Rs ${d}×${q}`)
+                            .join(', ')}
+                          {entry.looseCoins ? ` + Rs ${entry.looseCoins} coins` : ''}
+                        </p>
+                      )}
+                      {entry.note && (
+                        <p className="text-[11px] text-[#273238] italic">Note: {entry.note}</p>
+                      )}
+                    </button>
                   </li>
                 );
               })}
             </ul>
           )}
         </section>
+          </>
+        )}
       </div>
     </Modal>
   );

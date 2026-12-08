@@ -165,11 +165,14 @@ describe('modifier library resolution & cart line replacement', () => {
 });
 
 describe('normalizePhone', () => {
-  it('accepts 5–15 digits and rejects anything else', () => {
+  it('strips formatting characters, accepts 5–15 digits, and rejects invalid inputs', () => {
     expect(normalizePhone('03001234567')).toBe('03001234567');
     expect(normalizePhone(' 03001234567 ')).toBe('03001234567');
+    expect(normalizePhone('0300-1234567')).toBe('03001234567');
+    expect(normalizePhone('0309 2612601')).toBe('03092612601');
+    expect(normalizePhone('+92 300 1234567')).toBe('923001234567');
     expect(normalizePhone('1234')).toBe('');
-    expect(normalizePhone('0300-1234567')).toBe('');
+    expect(normalizePhone('abc-def')).toBe('');
     expect(normalizePhone(undefined)).toBe('');
   });
 });

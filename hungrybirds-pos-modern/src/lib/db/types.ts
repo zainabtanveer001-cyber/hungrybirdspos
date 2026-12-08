@@ -186,6 +186,8 @@ export interface Sale {
    * While undefined (shift still live), cost recalculates dynamically from current inventory unit costs.
    */
   lockedCost?: number;
+  /** Permanent link to `ClosedShiftRecord.id` stamped when this sale's shift closes. */
+  shiftId?: string;
   /** Firestore doc id once the sale has been pushed (append-only in the cloud). */
   cloudId?: string;
   onlineOrderId?: string | null;

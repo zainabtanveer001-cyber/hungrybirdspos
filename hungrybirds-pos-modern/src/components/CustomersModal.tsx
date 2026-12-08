@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, Search } from 'lucide-react';
+import { ChevronLeft, Download, Search } from 'lucide-react';
 import { db } from '../lib/db';
+import { normalizePhone, saleCustomerPhone } from '../lib/customers';
+import { datedFilename, downloadCsv } from '../lib/export';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { Modal } from './Modal';
@@ -14,8 +16,13 @@ export function CustomersModal({ onClose }: { onClose: () => void }) {
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
+    const digitQuery = search.replace(/\D/g, '');
     let list = customers
-      .filter((c) => !query || c.name.toLowerCase().includes(query) || c.phone.includes(query))
+      .filter((c) => {
+        if (!query) return true;
+        if ((c.name || '').toLowerCase().includes(query) || (c.phone || '').includes(query)) return true;
+        return digitQuery.length > 0 && (c.phone || '').replace(/\D/g, '').includes(digitQuery);
+      })
       .sort((a, b) => (b.lastVisit || '').localeCompare(a.lastVisit || ''));
     if (sortOrders) {
       list.sort((a, b) => sortOrders === 'asc' ? a.totalOrders - b.totalOrders : b.totalOrders - a.totalOrders);
@@ -23,57 +30,86 @@ export function CustomersModal({ onClose }: { onClose: () => void }) {
     return list;
   }, [customers, search, sortOrders]);
 
+  function exportCustomersCsv() {
+    downloadCsv(
+      datedFilename('Customers_CRM'),
+      ['Name', 'Phone', 'Total Orders', 'Total Spent (Rs)', 'Loyalty Points', 'Last Visit'],
+      filtered.map((c) => [
+        c.name || 'Unnamed Customer',
+        c.phone || '',
+        c.totalOrders || 0,
+        (Number(c.totalSpent) || 0).toFixed(2),
+        c.loyaltyPoints || 0,
+        c.lastVisit ? new Date(c.lastVisit).toLocaleString() : '',
+      ]),
+    );
+  }
+
   return (
     <Modal title={selected ? 'Customer History' : 'Customer CRM'} onClose={onClose} wide>
       {selected ? (
         <CustomerHistory customer={selected} onBack={() => setSelected(null)} onUpdate={(c) => setSelected(c)} />
       ) : (
         <div className="space-y-3">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" aria-hidden />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by name or phone..."
-              aria-label="Search customers"
-              className="w-full pl-10 pr-4 py-2.5 text-sm ring-1 ring-gray-200 rounded-2xl bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 shadow-inner"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" aria-hidden />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by name or phone..."
+                aria-label="Search customers"
+                className="w-full pl-10 pr-4 py-2.5 text-sm ring-1 ring-gray-200 rounded-2xl bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 shadow-inner"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={exportCustomersCsv}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 h-10 rounded-[10px] border border-[#788991] bg-white hover:bg-[#eff6ff] hover:border-[#2941e0] text-xs font-semibold text-[#273238] transition"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden /> Export CSV
+            </button>
           </div>
 
-          <div className="flex items-center gap-2 text-[11px]">
-            <span className="text-gray-500">Sort by orders:</span>
-            <button
-              type="button"
-              onClick={() => setSortOrders(sortOrders === 'asc' ? null : 'asc')}
-              className={`px-2 py-1 rounded-lg border text-xs font-semibold ${
-                sortOrders === 'asc'
-                  ? 'bg-purple-600 text-white border-purple-600'
-                  : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'
-              }`}
-            >
-              ▲
-            </button>
-            <button
-              type="button"
-              onClick={() => setSortOrders(sortOrders === 'desc' ? null : 'desc')}
-              className={`px-2 py-1 rounded-lg border text-xs font-semibold ${
-                sortOrders === 'desc'
-                  ? 'bg-purple-600 text-white border-purple-600'
-                  : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'
-              }`}
-            >
-              ▼
-            </button>
-            {sortOrders !== null && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-2">
+              <span className="text-gray-500">Sort by orders:</span>
               <button
                 type="button"
-                onClick={() => setSortOrders(null)}
-                className="text-[10px] text-gray-400 hover:text-gray-600 underline"
+                onClick={() => setSortOrders(sortOrders === 'asc' ? null : 'asc')}
+                className={`px-2 py-1 rounded-lg border text-xs font-semibold ${
+                  sortOrders === 'asc'
+                    ? 'bg-purple-600 text-white border-purple-600'
+                    : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'
+                }`}
               >
-                Reset
+                ▲
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setSortOrders(sortOrders === 'desc' ? null : 'desc')}
+                className={`px-2 py-1 rounded-lg border text-xs font-semibold ${
+                  sortOrders === 'desc'
+                    ? 'bg-purple-600 text-white border-purple-600'
+                    : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'
+                }`}
+              >
+                ▼
+              </button>
+              {sortOrders !== null && (
+                <button
+                  type="button"
+                  onClick={() => setSortOrders(null)}
+                  className="text-[10px] text-gray-400 hover:text-gray-600 underline"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <span className="text-gray-500 font-medium tabular-nums">
+              {filtered.length} {filtered.length === 1 ? 'customer' : 'customers'} saved permanently
+            </span>
           </div>
           {filtered.length === 0 ? (
             <p className="text-gray-400 text-xs text-center py-6">
@@ -114,12 +150,16 @@ function CustomerHistory({ customer, onBack, onUpdate }: { customer: Customer; o
   const sales = useLive(() => db.sales.toArray(), []) ?? [];
   const [saved, setSaved] = useState(false);
 
+  const targetPhone = normalizePhone(customer.phone);
   const orders = useMemo(
     () =>
       sales
-        .filter((s) => (s.customer?.phone || s.deliveryInfo?.phone) === customer.phone)
+        .filter((s) => {
+          if (targetPhone) return saleCustomerPhone(s) === targetPhone;
+          return (s.customer?.phone || s.deliveryInfo?.phone) === customer.phone;
+        })
         .sort((a, b) => b.timestamp.localeCompare(a.timestamp)),
-    [sales, customer.phone],
+    [sales, customer.phone, targetPhone],
   );
 
   async function saveName() {
@@ -181,12 +221,17 @@ function CustomerHistory({ customer, onBack, onUpdate }: { customer: Customer; o
       ) : (
         <ul className="space-y-2 max-h-[40vh] overflow-y-auto custom-scrollbar pr-1">
           {orders.map((sale) => (
-            <li key={sale.id} className="p-2 bg-white rounded-lg border border-gray-200 flex justify-between items-center text-xs">
-              <div>
-                <p className="font-bold text-gray-800">Order #{sale.id}</p>
+            <li key={sale.id} className="p-2.5 bg-white rounded-lg border border-gray-200 flex justify-between items-start gap-2 text-xs">
+              <div className="min-w-0">
+                <p className="font-bold text-gray-800">
+                  Order #{sale.id} · {(sale.orderType || 'DINE_IN').replace('_', ' ')}
+                </p>
                 <p className="text-[10px] text-gray-500">{new Date(sale.timestamp).toLocaleString()}</p>
+                <p className="text-[11px] text-gray-600 truncate mt-0.5">
+                  {(sale.items || []).map((i) => `${i.name} ×${i.qty}`).join(', ')}
+                </p>
               </div>
-              <p className="font-bold text-emerald-700">{formatAmount(sale.total || 0)}</p>
+              <p className="font-bold text-emerald-700 shrink-0 tabular-nums">{formatAmount(sale.total || 0)}</p>
             </li>
           ))}
         </ul>

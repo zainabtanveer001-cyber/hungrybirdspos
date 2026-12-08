@@ -2,6 +2,7 @@ import { db } from './db';
 import { logAudit } from './audit';
 import { computeCategoryBreakdown } from './categoryAnalytics';
 import type { CategorySalesRow } from './categoryAnalytics';
+import { buildShiftCustomers } from './customers';
 import { collectLineIngredientRequirements } from './deals';
 import { clearShiftStockDeltas } from './inventory';
 import { collectModifierIngredientUsage } from './modifiers';
@@ -47,6 +48,19 @@ export interface ClosedShiftRecord {
   denominations?: Record<string, number>;
   looseCoins?: number;
   note?: string;
+  dineIn?: number;
+  takeaway?: number;
+  delivery?: number;
+  totalDiscounts?: number;
+  discountedOrderCount?: number;
+  discountsByStaff?: Array<{ user: string; amount: number }>;
+  priceOverrides?: PriceOverrideSummary;
+  categorySales?: CategorySalesRow[];
+  consumedCost?: number;
+  grossProfit?: number;
+  shiftExpenses?: number;
+  netProfit?: number;
+  uniqueCustomerCount?: number;
 }
 
 function roundTwo(value: number): number {
@@ -288,10 +302,34 @@ export function computeShiftUsage(
   return { ingredients: [...usage.values()], consumedCost, manualCost: 0 };
 }
 
+/** Returns all orders belonging to a specific archived shift (matching `sale.shiftId` or legacy time window). */
+export function getSalesForShift(
+  sales: Sale[],
+  shift: Pick<ClosedShiftRecord, 'id' | 'startedAt' | 'closedAt'>,
+): Sale[] {
+  const startMs = new Date(shift.startedAt).getTime();
+  const endMs = new Date(shift.closedAt).getTime();
+  return sales
+    .filter((sale) => {
+      if (sale.shiftId) return sale.shiftId === shift.id;
+      const at = new Date(sale.timestamp).getTime();
+      return Number.isFinite(at) && at >= startMs && at <= endMs;
+    })
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+}
+
+/** Returns all orders belonging to the currently open shift (newest-first, excluding prior closed shifts). */
+export function getCurrentShiftSales(sales: Sale[], startedAt: string): Sale[] {
+  const from = new Date(startedAt).getTime();
+  return sales
+    .filter((sale) => !sale.shiftId && new Date(sale.timestamp).getTime() >= from)
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+}
+
 /**
- * Ends the shift: snapshots (locks) current ingredient costs onto the shift's sales
- * so future inventory price edits only affect new shifts, records the closed shift
- * cash drawer variance (for blind closes & audits), then resets shift start time and opening cash.
+ * Ends the shift: snapshots (locks) current ingredient costs onto the shift's sales,
+ * stamps `shiftId` so every order remains permanently tied to this shift, stores a complete
+ * permanent shift snapshot (never deleting sales or customers), then starts the next shift.
  */
 export async function closeShift(
   user: string,
@@ -308,10 +346,10 @@ export async function closeShift(
     Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
   ]);
 
-  const from = new Date(report.startedAt).getTime();
-  const shiftSales = sales.filter((s: Sale) => new Date(s.timestamp).getTime() >= from);
+  const shiftSales = getCurrentShiftSales(sales, report.startedAt);
   const inventoryById = new Map(inventory.map((item) => [item.id, item]));
   const menuById = new Map(menu.map((m) => [m.id, m]));
+  const uniqueCustomerCount = buildShiftCustomers(shiftSales).length;
 
   const countedCash =
     blindInput?.countedCash !== undefined
@@ -337,18 +375,34 @@ export async function closeShift(
     denominations: blindInput?.denominations,
     looseCoins: blindInput?.looseCoins ? Math.max(0, roundTwo(blindInput.looseCoins)) : undefined,
     note: blindInput?.note?.trim() || undefined,
+    dineIn: roundTwo(report.dineIn),
+    takeaway: roundTwo(report.takeaway),
+    delivery: roundTwo(report.delivery),
+    totalDiscounts: roundTwo(report.totalDiscounts),
+    discountedOrderCount: report.discountedOrderCount,
+    discountsByStaff: report.discountsByStaff,
+    priceOverrides: report.priceOverrides,
+    categorySales: report.categorySales,
+    consumedCost: roundTwo(report.consumedCost),
+    grossProfit: roundTwo(report.grossProfit),
+    shiftExpenses: roundTwo(report.shiftExpenses),
+    netProfit: roundTwo(report.netProfit),
+    uniqueCustomerCount,
   };
 
   await db.transaction('rw', db.sales, db.settings, async () => {
     for (const sale of shiftSales) {
-      if (sale.id != null && sale.lockedCost === undefined) {
-        const lockedCost = computeSaleLiveCost(sale, recipes, inventoryById, menuById);
-        await db.sales.update(sale.id, { lockedCost });
+      if (sale.id != null) {
+        const patch: Partial<Sale> = { shiftId: record.id };
+        if (sale.lockedCost === undefined) {
+          patch.lockedCost = computeSaleLiveCost(sale, recipes, inventoryById, menuById);
+        }
+        await db.sales.update(sale.id, patch);
       }
     }
     await db.settings.put({
       key: CLOSED_SHIFT_REPORTS_KEY,
-      value: JSON.stringify([record, ...existingReports].slice(0, 50)),
+      value: JSON.stringify([record, ...existingReports]),
     });
     await clearShiftStockDeltas();
     await db.settings.put({ key: SHIFT_START, value: now });
@@ -405,7 +459,7 @@ export async function buildShiftReport(): Promise<ShiftReport> {
   ]);
 
   const from = new Date(startedAt).getTime();
-  const shiftSales = sales.filter((s: Sale) => new Date(s.timestamp).getTime() >= from);
+  const shiftSales = getCurrentShiftSales(sales, startedAt);
   const sum = (pick: (sale: Sale) => number) => shiftSales.reduce((total, sale) => total + pick(sale), 0);
 
   const totalSales = sum((s) => Math.max(0, (Number(s.total) || 0) - (Number(s.refundedAmount) || 0)));

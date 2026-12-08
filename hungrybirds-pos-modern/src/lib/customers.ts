@@ -4,14 +4,32 @@ import type { Customer, Sale } from './db/types';
 
 export const LOYALTY_EARN_RATE = 100; // Rs spent per point earned
 
-/** The POS only accepts 5–15 digit phone numbers as customer ids. */
-export function normalizePhone(phone: string | undefined): string {
-  const str = String(phone || '').trim();
-  return /^\d{5,15}$/.test(str) ? str : '';
+export interface ShiftCustomerRow {
+  key: string;
+  name: string;
+  phone: string;
+  address: string;
+  orderCount: number;
+  totalSpent: number;
+  lastOrderAt: string;
 }
 
-function saleCustomerPhone(sale: Sale): string {
-  return normalizePhone(sale.customer?.phone || (sale.orderType === 'DELIVERY' ? sale.deliveryInfo?.phone : undefined));
+/** Strips formatting characters (spaces, dashes, +) and accepts 5–15 digit phone numbers as customer ids. */
+export function normalizePhone(phone: string | undefined): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  return /^\d{5,15}$/.test(digits) ? digits : '';
+}
+
+export function saleCustomerPhone(sale: Sale): string {
+  return normalizePhone(sale.customer?.phone || sale.deliveryInfo?.phone);
+}
+
+export function saleCustomerName(sale: Sale): string {
+  return String(sale.customer?.name || sale.deliveryInfo?.name || '').trim();
+}
+
+function saleCustomerAddress(sale: Sale): string {
+  return String(sale.deliveryInfo?.address || sale.customer?.address || '').trim();
 }
 
 export function getCustomer(phone: string | undefined): Promise<Customer | undefined> {
@@ -92,4 +110,146 @@ export async function reverseCustomerSale(sale: Sale): Promise<void> {
     loyaltyPoints: Math.max(0, (existing.loyaltyPoints || 0) - remainingEarned + redeemed),
     updatedAt: new Date().toISOString(),
   });
+}
+
+/**
+ * Summarizes unique customers from a slice of sales (such as one closed shift),
+ * deduplicated by normalized phone (or lowercased name for name-only orders).
+ */
+export function buildShiftCustomers(sales: Sale[]): ShiftCustomerRow[] {
+  const byKey = new Map<string, ShiftCustomerRow>();
+  const ordered = [...sales].sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
+
+  for (const sale of ordered) {
+    const phone = saleCustomerPhone(sale);
+    const name = saleCustomerName(sale);
+    const address = saleCustomerAddress(sale);
+    if (!phone && !name) continue;
+
+    const key = phone ? `p:${phone}` : `n:${name.toLowerCase()}`;
+    const netOrder = Math.max(0, roundAmount((Number(sale.total) || 0) - (Number(sale.refundedAmount) || 0)));
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, {
+        key,
+        name: name || (phone ? 'Customer' : ''),
+        phone: phone || '',
+        address,
+        orderCount: 1,
+        totalSpent: netOrder,
+        lastOrderAt: sale.timestamp || '',
+      });
+    } else {
+      if (name) prev.name = name;
+      if (address) prev.address = address;
+      prev.orderCount += 1;
+      prev.totalSpent = roundAmount(prev.totalSpent + netOrder);
+      if ((sale.timestamp || '') > prev.lastOrderAt) prev.lastOrderAt = sale.timestamp || '';
+    }
+  }
+
+  return [...byKey.values()].sort(
+    (a, b) => b.totalSpent - a.totalSpent || b.orderCount - a.orderCount || a.name.localeCompare(b.name),
+  );
+}
+
+/**
+ * Rebuilds missing or incomplete Customer CRM records from all saved/synced sales across shifts.
+ * Preserves custom edited customer names and existing higher loyalty balances without touching zero-sale profiles.
+ */
+export async function reconcileCustomersFromSales(): Promise<number> {
+  const [sales, existingRows] = await Promise.all([db.sales.toArray(), db.customers.toArray()]);
+  if (!sales.length) return 0;
+
+  const existingByPhone = new Map<string, Customer>();
+  for (const row of existingRows) {
+    const norm = normalizePhone(row.phone || row.id);
+    if (!norm) continue;
+    if (!existingByPhone.has(norm) || row.id === norm) {
+      existingByPhone.set(norm, row);
+    }
+  }
+
+  const aggByPhone = new Map<
+    string,
+    {
+      name: string;
+      totalOrders: number;
+      totalSpent: number;
+      computedPoints: number;
+      firstVisit: string;
+      lastVisit: string;
+    }
+  >();
+
+  const chronological = [...sales].sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
+  for (const sale of chronological) {
+    const phone = saleCustomerPhone(sale);
+    if (!phone) continue;
+    const name = saleCustomerName(sale);
+    const netSale = Math.max(0, roundAmount((Number(sale.total) || 0) - (Number(sale.refundedAmount) || 0)));
+    const earned = Math.floor(netSale / LOYALTY_EARN_RATE);
+    const redeemed = Math.max(0, Number(sale.loyaltyRedeemPoints) || 0);
+    const stamp = sale.timestamp || new Date().toISOString();
+
+    const prev = aggByPhone.get(phone);
+    if (!prev) {
+      aggByPhone.set(phone, {
+        name,
+        totalOrders: 1,
+        totalSpent: netSale,
+        computedPoints: Math.max(0, earned - redeemed),
+        firstVisit: stamp,
+        lastVisit: stamp,
+      });
+    } else {
+      if (name) prev.name = name;
+      prev.totalOrders += 1;
+      prev.totalSpent = roundAmount(prev.totalSpent + netSale);
+      prev.computedPoints = Math.max(0, prev.computedPoints - redeemed + earned);
+      if (stamp < prev.firstVisit) prev.firstVisit = stamp;
+      if (stamp > prev.lastVisit) prev.lastVisit = stamp;
+    }
+  }
+
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+
+  for (const [phone, agg] of aggByPhone) {
+    const existing = existingByPhone.get(phone);
+    const nextName = existing?.name?.trim() || agg.name || '';
+    const nextSpent = agg.totalSpent;
+    const nextOrders = agg.totalOrders;
+    const nextPoints =
+      existing !== undefined
+        ? Math.max(Number(existing.loyaltyPoints) || 0, agg.computedPoints)
+        : agg.computedPoints;
+
+    if (
+      existing &&
+      existing.id === phone &&
+      existing.phone === phone &&
+      (existing.name || '') === nextName &&
+      (existing.totalOrders || 0) === nextOrders &&
+      Math.abs((existing.totalSpent || 0) - nextSpent) <= 0.01 &&
+      (existing.loyaltyPoints || 0) === nextPoints
+    ) {
+      continue;
+    }
+
+    await db.customers.put({
+      id: phone,
+      phone,
+      name: nextName,
+      totalOrders: nextOrders,
+      totalSpent: nextSpent,
+      loyaltyPoints: nextPoints,
+      lastVisit: existing?.lastVisit && existing.lastVisit > agg.lastVisit ? existing.lastVisit : agg.lastVisit,
+      createdAt: existing?.createdAt || agg.firstVisit || now,
+      updatedAt: now,
+    });
+    updatedCount++;
+  }
+
+  return updatedCount;
 }

@@ -1,6 +1,7 @@
 import type { Table, Transaction } from 'dexie';
 import { db } from './db';
 import { configManager } from './config';
+import { reconcileCustomersFromSales } from './customers';
 import {
   buildActiveOnlineOrdersQuery,
   buildIncrementalQuery,
@@ -1061,6 +1062,10 @@ async function pullIncrementalCollection(
       return { outcome: 'unchanged', watermarkUpdated };
     }
 
+    if (collection === 'sales') {
+      void reconcileCustomersFromSales().catch(() => {});
+    }
+
     const nextSnap: Record<string, string> = { ...preSnap };
     for (const [id, time] of Object.entries(remote)) {
       if (!protectedIds.has(id)) nextSnap[id] = time;
@@ -1140,6 +1145,10 @@ async function pullIncrementalCollection(
 
   if (collection === 'auditLogs' && removed.length > 0) {
     await deleteRemovedLocal('auditLogs', removed);
+  }
+
+  if (collection === 'sales' && (changed.length > 0 || removed.length > 0)) {
+    void reconcileCustomersFromSales().catch(() => {});
   }
 
   snap[collection] = mergePulledSnapshot(remote, snap[collection], protectedIds);

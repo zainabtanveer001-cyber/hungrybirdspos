@@ -2,6 +2,7 @@ import { db } from './db';
 import { sha256 } from './crypto';
 import { forgetToken, rememberToken } from './sync';
 import { configManager } from './config';
+import { reconcileCustomersFromSales } from './customers';
 import { ensureShiftStart } from './shift';
 import type { User, UserRole } from './db/types';
 
@@ -126,6 +127,7 @@ export function initializeApp(): Promise<void> {
     await ensureDefaultUsers();
     await ensureDefaultCategories();
     await ensureShiftStart();
+    await reconcileCustomersFromSales().catch(() => {});
   })();
   return bootstrap;
 }
