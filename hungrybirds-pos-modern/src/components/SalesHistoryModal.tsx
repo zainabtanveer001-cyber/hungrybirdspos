@@ -1,16 +1,24 @@
 import { useMemo, useState } from 'react';
-import { Download, Pencil, Printer, RotateCcw, Search, Share2, Trash2 } from 'lucide-react';
+import { Download, Pencil, Printer, RefreshCw, RotateCcw, Search, Share2, Trash2 } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import { logAudit } from '../lib/audit';
 import { formatWeightShort } from '../lib/cart';
-import { reverseCustomerSale } from '../lib/customers';
-import { restoreInventory } from '../lib/sales';
-import { deleteSale } from '../lib/sync';
+import { saleCustomerName, saleCustomerPhone } from '../lib/customers';
+import {
+  canonicalPhoneDigits,
+  getSaleOrderNumber,
+  isActiveSale,
+  phonesMatchQuery,
+  searchSales,
+} from '../lib/orderSearch';
+import type { OrderSearchMode } from '../lib/orderSearch';
+import { voidSales } from '../lib/sales';
+import { isSyncEnabled, syncFullHistory } from '../lib/sync';
 import { formatAmount } from '../lib/format';
 import { refundableTotal } from '../lib/refunds';
 import { printReceipt, getSaleSharePhone, shareReceipt } from '../lib/receipt';
-import { getClosedShiftReports, getCurrentShiftSales, getSalesForShift, getShiftStart } from '../lib/shift';
+import { getClosedShiftReports, getShiftStart } from '../lib/shift';
 import { computeCategoryBreakdown, computeSaleCategoryShares } from '../lib/categoryAnalytics';
 import { downloadCsv, datedFilename } from '../lib/export';
 import { Modal } from './Modal';
@@ -29,12 +37,16 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
   hasCartItems?: boolean;
 }) {
   const rawSales = useLive(() => db.sales.toArray(), []);
+  const rawCustomers = useLive(() => db.customers.toArray(), []);
   const rawMenu = useLive(() => db.menu.toArray(), []);
   const rawCategories = useLive(() => db.categories.toArray(), []);
   const rawClosedShifts = useLive(() => getClosedShiftReports(), []);
   const rawShiftStart = useLive(() => getShiftStart(), []);
 
   const [search, setSearch] = useState('');
+  const [searchMode, setSearchMode] = useState<OrderSearchMode>('all');
+  const [showVoided, setShowVoided] = useState(true);
+  const [syncingHistory, setSyncingHistory] = useState(false);
   const [selectedShiftId, setSelectedShiftId] = useState('ALL');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
@@ -47,8 +59,10 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
 
   const canVoid = role === 'OWNER' || role === 'MANAGER';
   const canRefund = canVoid;
+  const cloudEnabled = isSyncEnabled();
 
   const sales = useMemo(() => rawSales ?? [], [rawSales]);
+  const customers = useMemo(() => rawCustomers ?? [], [rawCustomers]);
   const menu = useMemo(() => rawMenu ?? [], [rawMenu]);
   const categories = useMemo(() => rawCategories ?? [], [rawCategories]);
   const closedShifts = useMemo(() => rawClosedShifts ?? [], [rawClosedShifts]);
@@ -58,39 +72,35 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
   const categoryNameById = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
 
   const shiftFiltered = useMemo(() => {
-    if (selectedShiftId === 'ALL') return sales;
-    if (selectedShiftId === 'CURRENT') return getCurrentShiftSales(sales, currentShiftStart);
+    const voidScoped = showVoided ? sales : sales.filter(isActiveSale);
+    if (selectedShiftId === 'ALL') return voidScoped;
+    if (selectedShiftId === 'CURRENT') {
+      const from = new Date(currentShiftStart).getTime();
+      return voidScoped.filter((s) => !s.shiftId && (!currentShiftStart || new Date(s.timestamp).getTime() >= from));
+    }
     const matchedShift = closedShifts.find((s) => s.id === selectedShiftId);
-    return matchedShift ? getSalesForShift(sales, matchedShift) : sales;
-  }, [sales, selectedShiftId, currentShiftStart, closedShifts]);
+    if (!matchedShift) return voidScoped;
+    const startMs = new Date(matchedShift.startedAt).getTime();
+    const endMs = new Date(matchedShift.closedAt).getTime();
+    return voidScoped.filter((sale) => {
+      if (sale.shiftId) return sale.shiftId === matchedShift.id;
+      const at = new Date(sale.timestamp).getTime();
+      return Number.isFinite(at) && at >= startMs && at <= endMs;
+    });
+  }, [sales, showVoided, selectedShiftId, currentShiftStart, closedShifts]);
 
-  const searchFiltered = useMemo(() => {
-    const query = search.trim().toLowerCase().replace(/^order\s*#?|^#/, '');
-    const digitQuery = search.replace(/\D/g, '');
-    return shiftFiltered
-      .filter((s) => {
-        if (!query) return true;
-        const textMatch = [
-          String(s.id),
-          s.customer?.name,
-          s.deliveryInfo?.name,
-          s.customer?.phone,
-          s.deliveryInfo?.phone,
-          s.deliveryInfo?.address,
-          (s.items || []).map((i) => i.name).join(' '),
-        ].some((value) => String(value || '').toLowerCase().includes(query));
-        if (textMatch) return true;
-        if (digitQuery.length >= 3) {
-          const custDigits = `${s.customer?.phone || ''} ${s.deliveryInfo?.phone || ''}`.replace(/\D/g, '');
-          return custDigits.includes(digitQuery);
-        }
-        return false;
-      })
-      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [shiftFiltered, search]);
+  const searchFiltered = useMemo(
+    () => searchSales(shiftFiltered, search, searchMode),
+    [shiftFiltered, search, searchMode],
+  );
+
+  const allTimeSearchMatches = useMemo(
+    () => (search.trim() ? searchSales(sales, search, searchMode) : []),
+    [sales, search, searchMode],
+  );
 
   const categoryBreakdown = useMemo(
-    () => computeCategoryBreakdown(searchFiltered, menu, categories),
+    () => computeCategoryBreakdown(searchFiltered.filter(isActiveSale), menu, categories),
     [searchFiltered, menu, categories],
   );
 
@@ -108,6 +118,42 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
 
   const visible = useMemo(() => matchingSales.slice(0, visibleLimit), [matchingSales, visibleLimit]);
 
+  const matchedCustomerCard = useMemo(() => {
+    const trimmed = search.trim();
+    const rawDigits = trimmed.replace(/\D/g, '');
+    if (rawDigits.length < 4 && (searchMode !== 'phone' || rawDigits.length < 3)) return null;
+
+    const matchedProfiles = customers.filter((c) => phonesMatchQuery(c.phone, trimmed, 3));
+    if (matchedProfiles.length === 1) return matchedProfiles[0];
+
+    const phoneSet = new Map<string, { name: string; phone: string }>();
+    for (const sale of allTimeSearchMatches) {
+      const phone = saleCustomerPhone(sale);
+      const rawPhone = sale.customer?.phone || sale.deliveryInfo?.phone || phone;
+      if (!rawPhone || !phonesMatchQuery(rawPhone, trimmed, 3)) continue;
+      const canon = canonicalPhoneDigits(rawPhone);
+      if (canon && !phoneSet.has(canon)) {
+        phoneSet.set(canon, { name: saleCustomerName(sale), phone: rawPhone });
+      }
+    }
+    if (phoneSet.size !== 1) return null;
+    const only = [...phoneSet.values()][0];
+    const activeOrders = allTimeSearchMatches.filter((s) => isActiveSale(s) && phonesMatchQuery(s.customer?.phone || s.deliveryInfo?.phone, only.phone, 3));
+    return {
+      id: canonicalPhoneDigits(only.phone),
+      name: only.name || 'Customer',
+      phone: only.phone,
+      totalOrders: activeOrders.length,
+      totalSpent: activeOrders.reduce((sum, s) => sum + Math.max(0, (Number(s.total) || 0) - (Number(s.refundedAmount) || 0)), 0),
+      loyaltyPoints: 0,
+    };
+  }, [search, searchMode, customers, allTimeSearchMatches]);
+
+  const hiddenAllTimeCount =
+    search.trim() && (selectedShiftId !== 'ALL' || selectedCategory !== '' || !showVoided)
+      ? Math.max(0, allTimeSearchMatches.length - matchingSales.length)
+      : 0;
+
   const [pendingAction, setPendingAction] = useState('This action needs owner authorization.');
 
   function withOwnerPin(action: () => void, prompt = 'This action needs owner authorization.') {
@@ -118,31 +164,31 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
     }
   }
 
-  async function voidSales(ids: number[]) {
-    const voided: Sale[] = [];
-    await db.transaction('rw', db.sales, db.inventory, db.recipes, db.deliveries, db.customers, async () => {
-      for (const id of ids) {
-        const sale = await db.sales.get(id);
-        if (!sale) continue;
-        if (returnStock) await restoreInventory(sale.items);
-        await reverseCustomerSale(sale);
-        await db.sales.delete(id);
-        await db.deliveries.where('saleId').equals(id).delete();
-        voided.push(sale);
-      }
-    });
-    // Outside the transaction: Dexie forbids writing a table the rw scope doesn't include.
-    for (const sale of voided) {
-      if (sale.cloudId) deleteSale(sale.cloudId);
-      await logAudit('SALE_DELETE', `Order #${sale.id} deleted (${formatAmount(sale.total)})`, username, sale.id);
-    }
+  async function handleVoidSales(ids: number[]) {
+    const voided = await voidSales(ids, username, returnStock);
     setSelected(new Set());
     setConfirming(null);
-    notify(`${ids.length} order${ids.length === 1 ? '' : 's'} deleted.`);
+    notify(`${voided.length} order${voided.length === 1 ? '' : 's'} voided and archived.`);
   }
 
   function requestVoid(ids: number[]) {
-    withOwnerPin(() => void voidSales(ids));
+    withOwnerPin(() => void handleVoidSales(ids));
+  }
+
+  async function handleSyncFullHistory() {
+    setSyncingHistory(true);
+    try {
+      const res = await syncFullHistory();
+      if (!res.ok) {
+        notify('Cloud archive sync is unavailable right now (check connection or quota).');
+      } else {
+        notify(
+          `Synced archive: ${res.salesPulled} order${res.salesPulled === 1 ? '' : 's'} & ${res.customersPulled} customer${res.customersPulled === 1 ? '' : 's'} checked.`,
+        );
+      }
+    } finally {
+      setSyncingHistory(false);
+    }
   }
 
   async function print(sale: Sale) {
@@ -173,7 +219,8 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
         const custName = sale.deliveryInfo?.name || sale.customer?.name || '';
         const custPhone = sale.deliveryInfo?.phone || sale.customer?.phone || '';
         return [
-          sale.id ?? '',
+          getSaleOrderNumber(sale) || sale.id || '',
+          sale.voided ? (sale.voidReason === 'REPLACED_BY_EDIT' ? 'EDITED / REPLACED' : 'VOIDED') : 'ACTIVE',
           sale.shiftId || 'Current / Unclosed',
           new Date(sale.timestamp).toLocaleString(),
           sale.serverUser || '',
@@ -198,7 +245,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
       });
     downloadCsv(
       datedFilename('Sales_Export'),
-      ['Order ID', 'Shift ID', 'Date', 'Server', 'Order Type', 'Customer Name', 'Customer Phone', 'Items', 'Category Breakdown', 'Subtotal', 'Discount %', 'Discount Amount',
+      ['Order #', 'Status', 'Shift ID', 'Date', 'Server', 'Order Type', 'Customer Name', 'Customer Phone', 'Items', 'Category Breakdown', 'Subtotal', 'Discount %', 'Discount Amount',
         'Delivery Charge', 'Packing Charge', 'Tax %', 'Tax Amount', 'Other Charges', 'Total',
         'Refunded Amount', 'Refund Status', 'Payment Methods'],
       rows,
@@ -245,7 +292,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                   setSearch(e.target.value);
                   setVisibleLimit(PAGE_SIZE);
                 }}
-                placeholder="Search order #, customer, phone or item..."
+                placeholder="Search Order # (e.g. 42 or HBR-42), customer phone (0300...), name or item..."
                 aria-label="Search sales"
                 className="w-full pl-10 pr-4 h-10 text-sm border border-[#788991] rounded-[10px] bg-white text-[#000000] placeholder:text-[#616f75] focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0]"
               />
@@ -268,6 +315,18 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                 </option>
               ))}
             </select>
+            {cloudEnabled && (
+              <button
+                type="button"
+                disabled={syncingHistory}
+                onClick={() => void handleSyncFullHistory()}
+                className="shrink-0 px-3 h-10 text-xs font-semibold rounded-[8px] bg-[#eff6ff] text-[#2941e0] border border-[#e0edff] hover:border-[#2941e0] flex items-center gap-1.5 transition disabled:opacity-60"
+                title="Download all historical orders & customers from cloud archive"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingHistory ? 'animate-spin' : ''}`} aria-hidden />
+                {syncingHistory ? 'Syncing Archive…' : 'Sync Full History'}
+              </button>
+            )}
             <button
               type="button"
               onClick={exportCsv}
@@ -287,6 +346,77 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
               </button>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div role="group" aria-label="Search focus" className="inline-flex items-center gap-1 bg-[#eff6ff] p-1 rounded-[10px] border border-[#e0edff]">
+              {([
+                { id: 'all', label: 'All' },
+                { id: 'order', label: 'Order #' },
+                { id: 'phone', label: 'Customer Phone' },
+              ] as const).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  aria-pressed={searchMode === pill.id}
+                  onClick={() => {
+                    setSearchMode(pill.id);
+                    setVisibleLimit(PAGE_SIZE);
+                  }}
+                  className={`px-2.5 py-1 rounded-[8px] text-xs font-semibold transition ${
+                    searchMode === pill.id ? 'bg-[#2941e0] text-white' : 'text-[#273238] hover:bg-white'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#273238] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showVoided}
+                onChange={(e) => {
+                  setShowVoided(e.target.checked);
+                  setVisibleLimit(PAGE_SIZE);
+                }}
+                className="rounded accent-[#2941e0] w-3.5 h-3.5"
+              />
+              Show voided/edited
+            </label>
+          </div>
+
+          {hiddenAllTimeCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#eff6ff] border border-[#2941e0]/40 text-xs text-[#000000]">
+              <span>
+                Found <strong>{allTimeSearchMatches.length}</strong> matching {allTimeSearchMatches.length === 1 ? 'order' : 'orders'} across all stored history ({hiddenAllTimeCount} hidden by current filter).
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedShiftId('ALL');
+                  setSelectedCategory('');
+                  setShowVoided(true);
+                  setVisibleLimit(Math.max(PAGE_SIZE, allTimeSearchMatches.length));
+                }}
+                className="px-2.5 py-1 rounded-[8px] bg-[#2941e0] text-white font-semibold hover:bg-[#1f35c4] transition shrink-0"
+              >
+                Show All Matching Orders
+              </button>
+            </div>
+          )}
+
+          {matchedCustomerCard && (
+            <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <p className="font-bold text-purple-950 truncate">{matchedCustomerCard.name || 'Customer Profile'}</p>
+                <p className="text-purple-800 tabular-nums">{matchedCustomerCard.phone}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-purple-900 tabular-nums font-semibold">
+                <span>{matchedCustomerCard.totalOrders || 0} orders</span>
+                <span>{formatAmount(matchedCustomerCard.totalSpent || 0)} spent</span>
+                <span>{matchedCustomerCard.loyaltyPoints || 0} pts</span>
+              </div>
+            </div>
+          )}
 
           {categoryBreakdown.length > 0 && (
             <section className="p-3 bg-[#f8fafd] border border-[#e0edff] rounded-2xl space-y-2">
@@ -336,13 +466,20 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
             </section>
           )}
 
-          {canVoid && visible.length > 0 && (
+          {canVoid && visible.some(isActiveSale) && (
             <div className="flex items-center gap-3 text-xs">
               <label className="flex items-center gap-2 font-semibold text-[#273238]">
                 <input
                   type="checkbox"
-                  checked={selected.size === visible.length}
-                  onChange={(e) => setSelected(e.target.checked ? new Set(visible.map((s) => s.id!)) : new Set())}
+                  checked={
+                    visible.filter(isActiveSale).length > 0 &&
+                    visible.filter(isActiveSale).every((s) => selected.has(s.id!))
+                  }
+                  onChange={(e) =>
+                    setSelected(
+                      e.target.checked ? new Set(visible.filter(isActiveSale).map((s) => s.id!)) : new Set(),
+                    )
+                  }
                   className="rounded accent-[#2941e0] w-4 h-4"
                 />
                 Select all
@@ -360,7 +497,20 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
           )}
 
           {visible.length === 0 ? (
-            <p className="text-[#616f75] text-sm text-center py-8">No matching sales.</p>
+            <div className="text-[#616f75] text-sm text-center py-8 space-y-2">
+              <p>No matching sales.</p>
+              {search.trim() && cloudEnabled && (
+                <button
+                  type="button"
+                  disabled={syncingHistory}
+                  onClick={() => void handleSyncFullHistory()}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-9 rounded-[8px] bg-[#eff6ff] border border-[#2941e0] text-xs font-semibold text-[#2941e0] hover:bg-[#2941e0] hover:text-white transition disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingHistory ? 'animate-spin' : ''}`} aria-hidden />
+                  Search Cloud Archive
+                </button>
+              )}
+            </div>
           ) : (
             <div className="space-y-2.5 max-h-[50vh] overflow-y-auto custom-scrollbar pr-1">
               {visible.map((sale) => {
@@ -368,26 +518,46 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                 const selectedShare = selectedCategory
                   ? shares.find((sh) => sh.categoryId === selectedCategory)
                   : undefined;
+                const orderCode = getSaleOrderNumber(sale) || `HBR-${sale.id ?? ''}`;
+                const custName = saleCustomerName(sale);
+                const rawPhone = sale.customer?.phone || sale.deliveryInfo?.phone || '';
 
                 return (
-                  <article key={sale.id} className="p-3.5 bg-[#f8fafd] border border-[#e0edff] rounded-2xl space-y-2.5">
+                  <article
+                    key={sale.id ?? `${sale.cloudId}-${sale.timestamp}`}
+                    className={`p-3.5 rounded-2xl space-y-2.5 border ${
+                      sale.voided
+                        ? 'bg-[#f8fafd]/70 border-red-200 opacity-90'
+                        : 'bg-[#f8fafd] border-[#e0edff]'
+                    }`}
+                  >
                     <div className="flex justify-between items-start gap-2">
                       <div className="flex items-start gap-2.5 min-w-0">
-                        {canVoid && (
+                        {canVoid && !sale.voided && (
                           <input
                             type="checkbox"
                             checked={selected.has(sale.id!)}
                             onChange={() => toggle(sale.id!)}
-                            aria-label={`Select order ${sale.id}`}
+                            aria-label={`Select order ${orderCode}`}
                             className="mt-1 rounded accent-[#2941e0] w-4 h-4"
                           />
                         )}
                         <div className="min-w-0">
                           <p className="font-semibold text-sm text-[#000000] flex flex-wrap items-center gap-1.5">
-                            <span className="tabular-nums">Order #{sale.id}</span>
+                            <span className="tabular-nums">Order #{orderCode}</span>
+                            {sale.localId && sale.id && sale.localId !== sale.id && (
+                              <span className="text-[11px] font-normal text-[#616f75] tabular-nums">
+                                (Local #{sale.id})
+                              </span>
+                            )}
                             <span className="text-[11px] text-[#2941e0] font-semibold bg-[#eff6ff] px-2 py-0.5 rounded-[88px]">
                               {sale.orderType.replace('_', ' ')}
                             </span>
+                            {sale.voided && (
+                              <span className="text-[11px] text-red-700 font-bold bg-red-50 border border-red-200 px-2 py-0.5 rounded-[88px]">
+                                {sale.voidReason === 'REPLACED_BY_EDIT' ? 'EDITED / REPLACED' : 'VOIDED'}
+                              </span>
+                            )}
                             {(Number(sale.discountPercent) > 0 || Number(sale.discountAmount) > 0) && (
                               <span className="text-[11px] text-red-700 font-semibold tabular-nums">
                                 {Number(sale.discountPercent) > 0
@@ -405,7 +575,15 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                           </p>
                           <p className="text-xs text-[#526066] mt-0.5">
                             By: {sale.serverUser || 'Staff'} · {new Date(sale.timestamp).toLocaleString()}
+                            {custName || rawPhone
+                              ? ` · ${[custName, rawPhone].filter(Boolean).join(' · ')}`
+                              : ''}
                           </p>
+                          {sale.voided && sale.voidedBy && (
+                            <p className="text-[11px] text-red-700 mt-0.5">
+                              Archived ({sale.voidReason === 'REPLACED_BY_EDIT' ? 'edited' : 'voided'}) by {sale.voidedBy}
+                            </p>
+                          )}
                           <p className="text-xs text-[#526066] truncate mt-0.5">
                             {sale.items.map((i) => (i.weightKg ? `${formatWeightShort(i.weightKg)} ${i.name}` : `${i.name} ×${i.qty}`)).join(', ')}
                           </p>
@@ -462,7 +640,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                           onClick={() => requestVoid([sale.id!])}
                           className="text-xs bg-red-600 hover:bg-red-700 text-white font-semibold px-3 min-h-9 rounded-[8px] transition"
                         >
-                          Confirm void
+                          Confirm void (keep archived)
                         </button>
                         <button
                           type="button"
@@ -475,7 +653,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                     ) : confirmReopen === sale.id ? (
                       <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#e0edff]">
                         <span className="text-xs font-semibold text-[#273238] mr-auto">
-                          Your cart is not empty. Overwrite it with Order #{sale.id}?
+                          Your cart is not empty. Overwrite it with Order #{orderCode}?
                         </span>
                         <button
                           type="button"
@@ -522,7 +700,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                             </button>
                           );
                         })()}
-                        {canVoid && (
+                        {canVoid && !sale.voided && (
                           <button
                             type="button"
                             onClick={() => {
@@ -535,7 +713,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                             <Pencil className="w-3.5 h-3.5" aria-hidden /> Edit
                           </button>
                         )}
-                        {canRefund && refundableTotal(sale) > 0 && (
+                        {canRefund && !sale.voided && refundableTotal(sale) > 0 && (
                           <button
                             type="button"
                             onClick={() => withOwnerPin(() => setRefundFor(sale), 'Refunding a completed sale needs owner authorization.')}
@@ -545,7 +723,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
                             <RotateCcw className="w-3.5 h-3.5" aria-hidden /> Refund
                           </button>
                         )}
-                        {canVoid && (
+                        {canVoid && !sale.voided && (
                           <button
                             type="button"
                             onClick={() => setConfirming(sale.id!)}

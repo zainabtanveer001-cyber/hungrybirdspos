@@ -23,6 +23,7 @@ import type { CartCharges } from './lib/cart';
 import { getModifierLibrary, resolveDishModifierGroups } from './lib/modifiers';
 import { buildMenuCards } from './lib/variants';
 import { getCustomer } from './lib/customers';
+import { getSaleOrderNumber } from './lib/orderSearch';
 import { holdOrder } from './lib/held';
 import { deriveOnlineOrderCharges, setOrderStatus } from './lib/onlineOrders';
 import { formatAmount } from './lib/format';
@@ -581,6 +582,13 @@ function App() {
           onOpenHeldOrders={() => setHeldOpen(true)}
           onOpenDeliveries={() => setDeliveriesOpen(true)}
           onOpenCustomers={() => setCustomersOpen(true)}
+          onOpenSalesHistory={() => {
+            if (session.role === 'CASHIER' || session.role === 'WAITER') {
+              setPinForSalesHistory(true);
+            } else {
+              setSalesOpen(true);
+            }
+          }}
           onOpenInventory={() => setInventoryOpen(true)}
           onOpenSuppliers={() => setSuppliersOpen(true)}
           onOpenExpenses={() => setExpensesOpen(true)}
@@ -855,7 +863,13 @@ function App() {
         />
       )}
 
-      {customersOpen && <CustomersModal onClose={() => setCustomersOpen(false)} />}
+      {customersOpen && (
+        <CustomersModal
+          username={session.username}
+          notify={notify}
+          onClose={() => setCustomersOpen(false)}
+        />
+      )}
 
       {inventoryOpen && <InventoryModal onClose={() => setInventoryOpen(false)} notify={notify} />}
 
@@ -1154,7 +1168,10 @@ function RecentSales({
   onReprint: (sale: Sale) => void;
   onShare: (sale: Sale) => void;
 }) {
-  const sales = useLive(() => db.sales.orderBy('timestamp').reverse().limit(8).toArray(), []);
+  const sales = useLive(
+    () => db.sales.orderBy('timestamp').reverse().filter((s) => !s.voided).limit(8).toArray(),
+    [],
+  );
   const hideTotals = role === 'CASHIER' || role === 'WAITER';
 
   if (!sales?.length) return <p className="text-xs text-[#616f75] py-4 text-center">No sales recorded yet.</p>;
@@ -1167,7 +1184,7 @@ function RecentSales({
         return (
           <li key={sale.id} className="flex justify-between items-center gap-2 p-2.5 rounded-[10px] bg-[#f8fafd] border border-[#e0edff]">
             <span className="text-[#526066] tabular-nums min-w-0 truncate">
-              #{sale.id} · {new Date(sale.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              #{getSaleOrderNumber(sale) || sale.id} · {new Date(sale.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               {sale.tableNumber ? ` · ${sale.tableNumber}` : ` · ${(sale.orderType || 'DINE_IN').replace('_', ' ')}`}
               {hideTotals ? ` · ${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : ''}
             </span>

@@ -8,6 +8,7 @@ import {
   resolveLineCategory,
 } from './categoryAnalytics';
 import type { CategorySalesRow, SaleCategoryShare } from './categoryAnalytics';
+import { isActiveSale } from './orderSearch';
 import { summarizeSalesPriceOverrides } from './priceOverride';
 import type { PriceOverrideSummary } from './priceOverride';
 import type { Expense, Sale } from './db/types';
@@ -60,6 +61,7 @@ export async function getPeriodSummary(categoryId?: string): Promise<PeriodSumma
   };
 
   for (const sale of sales) {
+    if (!isActiveSale(sale)) continue;
     const at = new Date(sale.timestamp).getTime();
     if (!Number.isFinite(at)) continue;
 
@@ -168,6 +170,7 @@ export async function getAnalytics(period: Period, categoryId?: string): Promise
   const from = buckets[0].start;
   const to = buckets[buckets.length - 1].end;
   const inPeriod = sales.filter((sale) => {
+    if (!isActiveSale(sale)) return false;
     const at = new Date(sale.timestamp).getTime();
     return Number.isFinite(at) && at >= from && at < to;
   });
@@ -271,7 +274,7 @@ export async function getPnl(startDate: string, endDate: string): Promise<PnlRep
 
   const inventoryById = new Map(inventory.map((item) => [item.id, item]));
   const menuById = new Map(menu.map((m) => [m.id, m]));
-  const inRange = sales.filter((s) => between(s.timestamp));
+  const inRange = sales.filter((s) => isActiveSale(s) && between(s.timestamp));
   const totalSales = inRange.reduce(
     (sum, s) => sum + Math.max(0, amount(s) - (Number(s.refundedAmount) || 0)),
     0,

@@ -1,27 +1,45 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, Download, Search } from 'lucide-react';
+import { ChevronLeft, Download, Printer, RefreshCw, Search, Share2 } from 'lucide-react';
 import { db } from '../lib/db';
-import { normalizePhone, saleCustomerPhone } from '../lib/customers';
+import { logAudit } from '../lib/audit';
+import {
+  canonicalPhoneDigits,
+  getSaleOrderNumber,
+  phonesMatchQuery,
+  searchSales,
+} from '../lib/orderSearch';
 import { datedFilename, downloadCsv } from '../lib/export';
+import { getSaleSharePhone, printReceipt, shareReceipt } from '../lib/receipt';
+import { isSyncEnabled, syncFullHistory } from '../lib/sync';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { Modal } from './Modal';
-import type { Customer } from '../lib/db/types';
+import type { Customer, Sale } from '../lib/db/types';
 
-export function CustomersModal({ onClose }: { onClose: () => void }) {
-  const customers = useLive(() => db.customers.toArray(), []) ?? [];
+export function CustomersModal({
+  onClose,
+  username = 'Staff',
+  notify = () => {},
+}: {
+  onClose: () => void;
+  username?: string;
+  notify?: (message: string) => void;
+}) {
+  const rawCustomers = useLive(() => db.customers.toArray(), []);
+  const customers = useMemo(() => rawCustomers ?? [], [rawCustomers]);
   const [search, setSearch] = useState('');
   const [sortOrders, setSortOrders] = useState<'asc' | 'desc' | null>(null);
   const [selected, setSelected] = useState<Customer | null>(null);
+  const [syncingHistory, setSyncingHistory] = useState(false);
+  const cloudEnabled = isSyncEnabled();
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
-    const digitQuery = search.replace(/\D/g, '');
-    let list = customers
+    const list = customers
       .filter((c) => {
         if (!query) return true;
         if ((c.name || '').toLowerCase().includes(query) || (c.phone || '').includes(query)) return true;
-        return digitQuery.length > 0 && (c.phone || '').replace(/\D/g, '').includes(digitQuery);
+        return phonesMatchQuery(c.phone, search, 2);
       })
       .sort((a, b) => (b.lastVisit || '').localeCompare(a.lastVisit || ''));
     if (sortOrders) {
@@ -29,6 +47,22 @@ export function CustomersModal({ onClose }: { onClose: () => void }) {
     }
     return list;
   }, [customers, search, sortOrders]);
+
+  async function handleSyncFullHistory() {
+    setSyncingHistory(true);
+    try {
+      const res = await syncFullHistory();
+      if (!res.ok) {
+        notify('Cloud archive sync is unavailable right now.');
+      } else {
+        notify(
+          `Synced archive: ${res.customersPulled} customer${res.customersPulled === 1 ? '' : 's'} & ${res.salesPulled} order${res.salesPulled === 1 ? '' : 's'} checked.`,
+        );
+      }
+    } finally {
+      setSyncingHistory(false);
+    }
+  }
 
   function exportCustomersCsv() {
     downloadCsv(
@@ -48,7 +82,13 @@ export function CustomersModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal title={selected ? 'Customer History' : 'Customer CRM'} onClose={onClose} wide>
       {selected ? (
-        <CustomerHistory customer={selected} onBack={() => setSelected(null)} onUpdate={(c) => setSelected(c)} />
+        <CustomerHistory
+          customer={selected}
+          username={username}
+          notify={notify}
+          onBack={() => setSelected(null)}
+          onUpdate={(c) => setSelected(c)}
+        />
       ) : (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -58,11 +98,22 @@ export function CustomersModal({ onClose }: { onClose: () => void }) {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by name or phone..."
+                placeholder="Search by name or phone (e.g. 0309... or +92309...)..."
                 aria-label="Search customers"
                 className="w-full pl-10 pr-4 py-2.5 text-sm ring-1 ring-gray-200 rounded-2xl bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 shadow-inner"
               />
             </div>
+            {cloudEnabled && (
+              <button
+                type="button"
+                disabled={syncingHistory}
+                onClick={() => void handleSyncFullHistory()}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 h-10 rounded-[10px] border border-[#e0edff] bg-[#eff6ff] hover:border-[#2941e0] text-xs font-semibold text-[#2941e0] transition disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingHistory ? 'animate-spin' : ''}`} aria-hidden />
+                {syncingHistory ? 'Syncing…' : 'Sync Full History'}
+              </button>
+            )}
             <button
               type="button"
               onClick={exportCustomersCsv}
@@ -146,21 +197,39 @@ export function CustomersModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function CustomerHistory({ customer, onBack, onUpdate }: { customer: Customer; onBack: () => void; onUpdate: (c: Customer) => void }) {
-  const sales = useLive(() => db.sales.toArray(), []) ?? [];
+function CustomerHistory({
+  customer,
+  username,
+  notify,
+  onBack,
+  onUpdate,
+}: {
+  customer: Customer;
+  username: string;
+  notify: (message: string) => void;
+  onBack: () => void;
+  onUpdate: (c: Customer) => void;
+}) {
+  const rawSales = useLive(() => db.sales.toArray(), []);
+  const sales = useMemo(() => rawSales ?? [], [rawSales]);
   const [saved, setSaved] = useState(false);
+  const [orderSearch, setOrderSearch] = useState('');
 
-  const targetPhone = normalizePhone(customer.phone);
-  const orders = useMemo(
-    () =>
-      sales
-        .filter((s) => {
-          if (targetPhone) return saleCustomerPhone(s) === targetPhone;
-          return (s.customer?.phone || s.deliveryInfo?.phone) === customer.phone;
-        })
-        .sort((a, b) => b.timestamp.localeCompare(a.timestamp)),
-    [sales, customer.phone, targetPhone],
-  );
+  const targetCanon = canonicalPhoneDigits(customer.phone || customer.id);
+  const orders = useMemo(() => {
+    const matched = sales.filter((s) => {
+      const custPhone = s.customer?.phone;
+      const delivPhone = s.deliveryInfo?.phone;
+      if (targetCanon && targetCanon.length >= 5) {
+        return (
+          canonicalPhoneDigits(custPhone) === targetCanon ||
+          canonicalPhoneDigits(delivPhone) === targetCanon
+        );
+      }
+      return custPhone === customer.phone || delivPhone === customer.phone;
+    });
+    return searchSales(matched, orderSearch, 'all');
+  }, [sales, customer.phone, targetCanon, orderSearch]);
 
   async function saveName() {
     const trimmed = (customer.name || '').trim();
@@ -169,6 +238,32 @@ function CustomerHistory({ customer, onBack, onUpdate }: { customer: Customer; o
     onUpdate(updated);
     setSaved(true);
     setTimeout(() => setSaved(false), 1800);
+  }
+
+  async function handlePrint(sale: Sale) {
+    try {
+      const how = await printReceipt(sale);
+      const code = getSaleOrderNumber(sale) || `HBR-${sale.id ?? ''}`;
+      notify(how === 'browser' ? `Printing Order #${code} from browser.` : `Reprinted Order #${code}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Print failed.');
+    }
+  }
+
+  async function handleShare(sale: Sale) {
+    try {
+      const { phone } = await shareReceipt(sale);
+      const code = getSaleOrderNumber(sale) || `HBR-${sale.id ?? ''}`;
+      await logAudit(
+        'RECEIPT_SHARED',
+        `Receipt for Order #${code} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
+        username,
+        sale.id,
+      );
+      notify(phone ? `Opening WhatsApp chat for +${phone}…` : `Sharing receipt for Order #${code}…`);
+    } catch {
+      notify('Failed to share receipt.');
+    }
   }
 
   return (
@@ -213,27 +308,72 @@ function CustomerHistory({ customer, onBack, onUpdate }: { customer: Customer; o
         </div>
       </div>
 
-      <h4 className="text-xs font-black text-gray-700 uppercase tracking-wider pt-2 border-t border-gray-100">
-        Past Orders
-      </h4>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100">
+        <h4 className="text-xs font-black text-gray-700 uppercase tracking-wider">
+          Past Orders ({orders.length})
+        </h4>
+        <input
+          type="text"
+          value={orderSearch}
+          onChange={(e) => setOrderSearch(e.target.value)}
+          placeholder="Find order # or item..."
+          aria-label="Search customer orders"
+          className="px-2.5 py-1 text-xs ring-1 ring-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 min-w-[160px]"
+        />
+      </div>
       {orders.length === 0 ? (
         <p className="text-gray-400 text-xs text-center py-4">No past orders found for this customer.</p>
       ) : (
         <ul className="space-y-2 max-h-[40vh] overflow-y-auto custom-scrollbar pr-1">
-          {orders.map((sale) => (
-            <li key={sale.id} className="p-2.5 bg-white rounded-lg border border-gray-200 flex justify-between items-start gap-2 text-xs">
-              <div className="min-w-0">
-                <p className="font-bold text-gray-800">
-                  Order #{sale.id} · {(sale.orderType || 'DINE_IN').replace('_', ' ')}
-                </p>
-                <p className="text-[10px] text-gray-500">{new Date(sale.timestamp).toLocaleString()}</p>
-                <p className="text-[11px] text-gray-600 truncate mt-0.5">
-                  {(sale.items || []).map((i) => `${i.name} ×${i.qty}`).join(', ')}
-                </p>
-              </div>
-              <p className="font-bold text-emerald-700 shrink-0 tabular-nums">{formatAmount(sale.total || 0)}</p>
-            </li>
-          ))}
+          {orders.map((sale) => {
+            const orderCode = getSaleOrderNumber(sale) || `HBR-${sale.id ?? ''}`;
+            const sharePhone = getSaleSharePhone(sale);
+            return (
+              <li
+                key={sale.id ?? `${sale.cloudId}-${sale.timestamp}`}
+                className={`p-2.5 rounded-lg border flex flex-col gap-1.5 text-xs ${
+                  sale.voided ? 'bg-gray-50 border-red-200 opacity-90' : 'bg-white border-gray-200'
+                }`}
+              >
+                <div className="flex justify-between items-start gap-2">
+                  <div className="min-w-0">
+                    <p className="font-bold text-gray-800 flex flex-wrap items-center gap-1.5">
+                      <span>
+                        Order #{orderCode} · {(sale.orderType || 'DINE_IN').replace('_', ' ')}
+                      </span>
+                      {sale.voided && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
+                          {sale.voidReason === 'REPLACED_BY_EDIT' ? 'EDITED' : 'VOIDED'}
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-[10px] text-gray-500">{new Date(sale.timestamp).toLocaleString()}</p>
+                    <p className="text-[11px] text-gray-600 truncate mt-0.5">
+                      {(sale.items || []).map((i) => `${i.name} ×${i.qty}`).join(', ')}
+                    </p>
+                  </div>
+                  <p className="font-bold text-emerald-700 shrink-0 tabular-nums">{formatAmount(sale.total || 0)}</p>
+                </div>
+                <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() => void handlePrint(sale)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-50 text-[11px] font-semibold text-gray-700"
+                  >
+                    <Printer className="w-3 h-3" aria-hidden /> Print
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleShare(sale)}
+                    title={sharePhone ? `Send directly to +${sharePhone}` : 'Share on WhatsApp'}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800"
+                  >
+                    <Share2 className="w-3 h-3" aria-hidden /> Share
+                  </button>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

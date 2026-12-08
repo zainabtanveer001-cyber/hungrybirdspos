@@ -1,5 +1,6 @@
 import { db } from './db';
 import { logAudit } from './audit';
+import { isActiveSale } from './orderSearch';
 import { pushCategory, pushMenu } from './sync';
 import { componentMultiplier, formatDealSummary } from './deals';
 import { sanitizeModifierGroups } from './modifiers';
@@ -109,7 +110,7 @@ export async function deleteCategory(id: string, user: string): Promise<number> 
 
 export async function usedInSales(menuItemId: string): Promise<number> {
   const sales = await db.sales.toArray();
-  return sales.filter((sale) => (sale.items || []).some((line) => line.menuItemId === menuItemId)).length;
+  return sales.filter((sale) => isActiveSale(sale) && (sale.items || []).some((line) => line.menuItemId === menuItemId)).length;
 }
 
 export interface MenuItemDraft {

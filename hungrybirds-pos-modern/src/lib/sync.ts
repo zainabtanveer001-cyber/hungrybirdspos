@@ -1,7 +1,8 @@
 import type { Table, Transaction } from 'dexie';
 import { db } from './db';
 import { configManager } from './config';
-import { reconcileCustomersFromSales } from './customers';
+import { normalizePhone, reconcileCustomersFromSales } from './customers';
+import { getSaleOrderNumber } from './orderSearch';
 import {
   buildActiveOnlineOrdersQuery,
   buildIncrementalQuery,
@@ -15,6 +16,7 @@ import {
   documentId,
   encodeFields,
   localOrderPatch,
+  mergeCustomerRecords,
   mergePulledSnapshot,
   mergeSeenVersions,
   parseSyncVersionsDoc,
@@ -75,7 +77,7 @@ const MIRROR_COLLECTIONS = [
 ] as const;
 
 type MirrorCollection = (typeof MIRROR_COLLECTIONS)[number];
-type OutboxCollection = MirrorCollection | 'sales' | 'tableOrders' | 'onlineOrders';
+type OutboxCollection = MirrorCollection | 'sales' | 'customers' | 'tableOrders' | 'onlineOrders';
 
 export const SYNCED_SETTING_KEYS = new Set([
   'modifierGroupsLibrary',
@@ -95,6 +97,7 @@ const TIER1_COLLECTIONS = [
   'categories',
   'menu',
   'inventory',
+  'customers',
   'sales',
   'onlineOrders',
   'heldOrders',
@@ -120,6 +123,7 @@ const ALL_COLLECTIONS = [...TIER1_COLLECTIONS, ...TIER2_COLLECTIONS] as const;
 const OUTBOX_COLLECTIONS: OutboxCollection[] = [
   ...MIRROR_COLLECTIONS,
   'sales',
+  'customers',
   'tableOrders',
   'onlineOrders',
 ];
@@ -793,6 +797,17 @@ async function applySale(doc: any, updateTime: string): Promise<void> {
         refundStatus: data.refundStatus,
         refunds: data.refunds,
         lockedCost: data.lockedCost,
+        ...(typeof data.shiftId === 'string' && data.shiftId.trim() ? { shiftId: data.shiftId.trim() } : {}),
+        ...(typeof data.orderNumber === 'string' && data.orderNumber.trim()
+          ? { orderNumber: data.orderNumber.trim() }
+          : {}),
+        ...(Number(data.localId) ? { localId: Number(data.localId) } : {}),
+        ...(data.voided !== undefined ? { voided: Boolean(data.voided) } : {}),
+        ...(data.voidedAt ? { voidedAt: toIso(data.voidedAt) ?? String(data.voidedAt) } : {}),
+        ...(data.voidedBy ? { voidedBy: String(data.voidedBy) } : {}),
+        ...(data.voidReason === 'VOIDED' || data.voidReason === 'REPLACED_BY_EDIT'
+          ? { voidReason: data.voidReason }
+          : {}),
         updatedAt: toIso(data.updatedAt) ?? toIso(updateTime),
       };
       if (Array.isArray(data.items)) patch.items = data.items;
@@ -806,8 +821,13 @@ async function applySale(doc: any, updateTime: string): Promise<void> {
   // legitimately hold a different sale under the same numeric id.
   const known = Number(data.localId) ? await db.sales.get(Number(data.localId)) : undefined;
   if (known?.id && known.timestamp === toIso(data.createdAt) && Number(known.total) === Number(data.total ?? known.total)) {
-    if (!known.cloudId) {
-      await runAsRemoteApply(() => db.sales.update(known.id!, { cloudId }));
+    if (!known.cloudId || !known.orderNumber) {
+      await runAsRemoteApply(() =>
+        db.sales.update(known.id!, {
+          cloudId,
+          orderNumber: known.orderNumber ?? (typeof data.orderNumber === 'string' ? data.orderNumber : `HBR-${known.id}`),
+        }),
+      );
     }
     return;
   }
@@ -815,6 +835,24 @@ async function applySale(doc: any, updateTime: string): Promise<void> {
   await runAsRemoteApply(async () => {
     await db.sales.add({ ...cloudSaleToLocal(cloudId, data), id: undefined });
   });
+}
+
+async function applyCustomerDoc(doc: any, updateTime: string): Promise<void> {
+  if (typeof db.customers?.put !== 'function') return;
+  const rawId = documentId(doc.name);
+  const data = decodeFields(doc.fields ?? {});
+  const phoneId = normalizePhone(String(data.phone || data.id || rawId)) || rawId;
+  if (!phoneId || /^__.*__$/.test(phoneId)) return;
+
+  const box = await getOutbox();
+  if ((box.upserts.customers ?? []).includes(phoneId) || pushes.has(`customers/${phoneId}`)) return;
+
+  const existing = await db.customers.get(phoneId);
+  const merged = mergeCustomerRecords(existing, { ...data, id: phoneId, phone: phoneId }, toIso(updateTime));
+  await runAsRemoteApply(async () => {
+    await db.customers.put(merged);
+  });
+  lastSentSig.delete(`customers/${phoneId}`);
 }
 
 async function applyOnlineOrder(doc: any): Promise<void> {
@@ -896,7 +934,7 @@ async function applyDoc(collection: string, doc: any, updateTime: string): Promi
   if (isMirrorCollection(collection)) return applyMirrorDoc(collection, doc, updateTime);
 }
 
-async function applyVoidedSales(voidedSaleIds: string[], snap: Snapshot): Promise<boolean> {
+async function applyVoidedSales(voidedSaleIds: string[]): Promise<boolean> {
   const freshIds = voidedSaleIds.filter((id) => !appliedVoidIds.has(id));
   if (!freshIds.length) return false;
 
@@ -907,7 +945,7 @@ async function applyVoidedSales(voidedSaleIds: string[], snap: Snapshot): Promis
     ...inFlightKeys('sales'),
   ]);
 
-  let removed = false;
+  let updated = false;
   await runAsRemoteApply(async () => {
     for (const cloudId of freshIds) {
       if (protectedIds.has(cloudId)) continue;
@@ -916,17 +954,21 @@ async function applyVoidedSales(voidedSaleIds: string[], snap: Snapshot): Promis
         if (existing.id && (protectedIds.has(String(existing.id)) || pushes.has(`sales/${existing.id}`))) {
           continue;
         }
-        await db.sales.where('cloudId').equals(cloudId).delete();
-        removed = true;
+        if (!existing.voided && existing.id != null) {
+          const now = new Date().toISOString();
+          await db.sales.update(existing.id, {
+            voided: true,
+            voidedAt: existing.voidedAt ?? now,
+            voidReason: existing.voidReason ?? 'VOIDED',
+            updatedAt: now,
+          });
+          updated = true;
+        }
       }
       appliedVoidIds.add(cloudId);
-      if (snap.sales && cloudId in snap.sales) {
-        delete snap.sales[cloudId];
-        removed = true;
-      }
     }
   });
-  return removed;
+  return updated;
 }
 
 function docFieldStamp(doc: any, fieldPath: string): string | undefined {
@@ -947,6 +989,53 @@ function maxIsoStamp(docs: any[], fieldPath: string, current?: string): string {
     }
   }
   return best || current || new Date().toISOString();
+}
+
+/** Pulls & merges cloud CRM profiles non-destructively; uploads any local-only customers. Never deletes. */
+async function pullCustomers(snap: Snapshot): Promise<'changed' | 'unchanged' | 'error'> {
+  if (typeof db.customers?.toArray !== 'function') {
+    snap.customers = snap.customers ?? {};
+    return 'unchanged';
+  }
+  const pullStartEpoch = pushEpoch;
+  const preInFlight = inFlightKeys('customers');
+  const preSnap = snap.customers;
+  const meta = await metadata('customers');
+  if (!meta) return 'error';
+
+  const { times: remote, docs } = meta;
+  const seenMap = preSnap ?? {};
+  const box = await getOutbox();
+  const touched = new Set([
+    ...preInFlight,
+    ...inFlightKeys('customers'),
+    ...touchedSince('customers', pullStartEpoch),
+  ]);
+  const protectedIds = new Set([...(box.upserts.customers ?? []), ...(box.deletes.customers ?? []), ...touched]);
+
+  const changed = Object.keys(remote).filter(
+    (id) => remote[id] !== seenMap[id] && !protectedIds.has(id),
+  );
+
+  const byId = new Map(docs.map((d) => [documentId(d.name), d]));
+  for (const id of changed) {
+    const doc = byId.get(id) ?? (await fetchDoc('customers', id));
+    if (isRateLimited()) return 'error';
+    if (doc?.fields) await applyCustomerDoc(doc, remote[id]);
+  }
+
+  // Upload any local customer profiles missing from cloud (non-destructive merge across devices).
+  const localCustomers = await db.customers.toArray();
+  const localOnlyIds = localCustomers
+    .map((c) => normalizePhone(c.phone || c.id) || c.id)
+    .filter((id) => Boolean(id) && !(id in remote) && !protectedIds.has(id));
+  if (localOnlyIds.length > 0) {
+    await runWithConcurrency(localOnlyIds, PULL_CONCURRENCY, (id) => pushCustomer(id));
+  }
+
+  snap.customers = mergePulledSnapshot(remote, snap.customers, protectedIds);
+  const snapshotInitialized = preSnap === undefined;
+  return changed.length > 0 || localOnlyIds.length > 0 || snapshotInitialized ? 'changed' : 'unchanged';
 }
 
 async function pullOnlineOrders(snap: Snapshot): Promise<'changed' | 'unchanged' | 'error'> {
@@ -1111,18 +1200,6 @@ async function pullIncrementalCollection(
     });
     removed = reconciled.toDelete;
     shouldBootstrapCloud = reconciled.shouldBootstrapCloud;
-  } else if (collection === 'sales' && preSeenKeys !== undefined) {
-    const voidedCloudIds = preSeenKeys.filter(
-      (cloudId) => !(cloudId in remote) && !protectedIds.has(cloudId),
-    );
-    if (voidedCloudIds.length > 0) {
-      await runAsRemoteApply(async () => {
-        for (const cloudId of voidedCloudIds) {
-          await db.sales.where('cloudId').equals(cloudId).delete();
-        }
-      });
-      removed = voidedCloudIds;
-    }
   }
 
   if (shouldBootstrapCloud && collection === 'auditLogs') {
@@ -1264,6 +1341,10 @@ async function flushOutbox(): Promise<{ hadError: boolean; flushedTier2: boolean
     if (Number.isFinite(localId) && localId > 0) jobs.push(() => pushSale(localId));
   }
 
+  for (const phoneId of box.upserts.customers ?? []) {
+    jobs.push(() => pushCustomer(phoneId));
+  }
+
   for (const cloudId of box.deletes.sales ?? []) {
     jobs.push(() => deleteSale(cloudId));
   }
@@ -1342,7 +1423,7 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
     const seenVersions = await getSeenVersions();
     const deviceId = await getDeviceId();
 
-    const voidsRemoved = await applyVoidedSales(manifest.voidedSaleIds, snap);
+    const voidsRemoved = await applyVoidedSales(manifest.voidedSaleIds);
     let changed = voidsRemoved;
     let watermarksChanged = false;
 
@@ -1368,6 +1449,8 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
         if (collection === 'onlineOrders') {
           outcome = await pullOnlineOrders(snap);
           if (outcome !== 'error') lastOnlineOrdersPullAt = Date.now();
+        } else if (collection === 'customers') {
+          outcome = await pullCustomers(snap);
         } else if (collection === 'sales') {
           const res = await pullIncrementalCollection('sales', 'updatedAt', snap, watermarks);
           outcome = res.outcome;
@@ -1573,14 +1656,30 @@ export function installSyncHooks(): void {
         });
       };
     });
+  }
 
-    db.sales.hook('deleting', function (_primKey, obj, transaction) {
+  // Append/update-only CRM hooks — never delete customers locally or remotely.
+  if (typeof db.customers?.hook === 'function') {
+    db.customers.hook('creating', function (primKey, obj, transaction) {
       if (remoteApplyDepth > 0 || !isSyncEnabled()) return;
-      const cloudId = obj?.cloudId;
-      if (!cloudId) return;
+      const fallback = obj?.id || obj?.phone;
+      this.onsuccess = (resolvedKey) => {
+        const id = String(resolvedKey ?? primKey ?? fallback ?? '').trim();
+        if (!id) return;
+        queueAfterCommit(transaction, `customers/${id}`, () => {
+          void pushCustomer(id);
+        });
+      };
+    });
+
+    db.customers.hook('updating', function (_mods, primKey, obj, transaction) {
+      if (remoteApplyDepth > 0 || !isSyncEnabled()) return;
+      const fallback = obj?.id || obj?.phone;
       this.onsuccess = () => {
-        queueAfterCommit(transaction, `sales/del/${cloudId}`, () => {
-          void deleteSale(cloudId);
+        const id = String(primKey ?? fallback ?? '').trim();
+        if (!id) return;
+        queueAfterCommit(transaction, `customers/${id}`, () => {
+          void pushCustomer(id);
         });
       };
     });
@@ -1881,7 +1980,8 @@ export function pushSale(localId: number): Promise<void> {
     const { id: _id, cloudId, ...payload } = sale;
     const bodyPayload = {
       ...payload,
-      localId,
+      localId: sale.localId ?? localId,
+      orderNumber: sale.orderNumber ?? getSaleOrderNumber({ ...sale, id: localId }),
       createdAt: sale.createdAt ?? sale.timestamp,
       updatedAt: new Date().toISOString(),
     };
@@ -1941,25 +2041,160 @@ export function pushOrder(order: OnlineOrder): Promise<void> | void {
   });
 }
 
+/** Syncs a permanent customer CRM record up to `/customers/{phone}` (never issues deletes). */
+export function pushCustomer(phoneId: string): Promise<void> {
+  if (typeof db.customers?.get !== 'function') return Promise.resolve();
+  const cleanId = normalizePhone(phoneId) || String(phoneId || '').trim();
+  if (!cleanId || /^__.*__$/.test(cleanId)) return Promise.resolve();
+  const queueKey = `customers/${cleanId}`;
+
+  return enqueue(queueKey, async () => {
+    if (!isSyncEnabled()) return;
+    const row = (await db.customers.get(cleanId)) ?? (await db.customers.get(phoneId));
+    if (!row) {
+      await clearOutbox('customers', cleanId, 'upsert');
+      return;
+    }
+
+    const payload: Record<string, unknown> = {
+      ...row,
+      id: cleanId,
+      phone: normalizePhone(row.phone || cleanId) || cleanId,
+    };
+    const sig = JSON.stringify(payload);
+    const box = await getOutbox();
+    const pendingUp = (box.upserts.customers ?? []).includes(cleanId);
+    if (lastSentSig.get(queueKey) === sig && !pendingUp) return;
+
+    await markOutbox('customers', cleanId, 'upsert');
+    const response = await rest('PATCH', url(`customers/${encodeURIComponent(cleanId)}`), {
+      fields: encodeFields(payload),
+    });
+    if (!response) return;
+    lastSentSig.set(queueKey, sig);
+    await clearOutbox('customers', cleanId, 'upsert');
+    await rememberPush('customers', cleanId, response);
+    markCollectionDirty('customers');
+  });
+}
+
+/**
+ * Legacy-compatible soft-void propagator: records a void tombstone without ever deleting
+ * the Firestore `/sales` document so all historical orders remain archived across terminals.
+ */
 export function deleteSale(cloudId: string): Promise<void> {
   const queueKey = `sales/del/${cloudId}`;
   return enqueue(queueKey, async () => {
-    if (!isSyncEnabled()) return;
-    const box = await getOutbox();
-    const pendingDel = (box.deletes.sales ?? []).includes(cloudId);
-    if (lastSentSig.get(queueKey) === '__DELETED__' && !pendingDel) return;
-    await markOutbox('sales', cloudId, 'delete');
-    const res = await rest('DELETE', url(`sales/${encodeURIComponent(cloudId)}`));
-    if (res === null) return;
-    lastSentSig.set(queueKey, '__DELETED__');
+    if (!isSyncEnabled()) {
+      await clearOutbox('sales', cloudId, 'delete');
+      return;
+    }
+    const existing = await db.sales.where('cloudId').equals(cloudId).first();
+    if (existing?.id && !existing.voided) {
+      const now = new Date().toISOString();
+      await runAsRemoteApply(() =>
+        db.sales.update(existing.id!, {
+          voided: true,
+          voidedAt: existing.voidedAt ?? now,
+          voidReason: existing.voidReason ?? 'VOIDED',
+          updatedAt: now,
+        }),
+      );
+    }
+    lastSentSig.set(queueKey, '__VOIDED__');
     await clearOutbox('sales', cloudId, 'delete');
-    await forgetPush('sales', cloudId);
     await recordLocalVoid(cloudId);
     pendingVoidManifestFlush = true;
     pendingDirtyCollections.add('sales');
     lastActivityAt = Date.now();
     await flushVersionManifest();
   });
+}
+
+/**
+ * Performs an explicit full paginated pull of all archived cloud sales and customers
+ * (bypassing incremental watermarks) and reconciles CRM profiles non-destructively.
+ */
+export async function syncFullHistory(): Promise<{
+  salesPulled: number;
+  customersPulled: number;
+  ok: boolean;
+}> {
+  if (!isSyncEnabled() || isRateLimited()) {
+    return { salesPulled: 0, customersPulled: 0, ok: false };
+  }
+
+  await flushOutbox();
+  if (isRateLimited()) return { salesPulled: 0, customersPulled: 0, ok: false };
+
+  const [salesMeta, customersMeta] = await Promise.all([
+    metadata('sales'),
+    metadata('customers'),
+  ]);
+  if (salesMeta === null && customersMeta === null) {
+    return { salesPulled: 0, customersPulled: 0, ok: false };
+  }
+
+  const snap = await getSnapshot();
+  const watermarks = await getWatermarks();
+  const box = await getOutbox();
+  let salesPulled = 0;
+  let customersPulled = 0;
+
+  if (salesMeta) {
+    const protectedSales = new Set<string>([
+      ...(box.upserts.sales ?? []),
+      ...(box.deletes.sales ?? []),
+      ...inFlightKeys('sales'),
+    ]);
+    const prevSalesSnap = snap.sales ?? {};
+    for (const doc of salesMeta.docs) {
+      const id = documentId(doc.name);
+      if (!doc.fields || protectedSales.has(id)) continue;
+      const existing = await db.sales.where('cloudId').equals(id).first();
+      const time = salesMeta.times[id] ?? '';
+      if (!existing || prevSalesSnap[id] !== time) {
+        await applySale(doc, time);
+        salesPulled++;
+      }
+    }
+    snap.sales = mergePulledSnapshot(salesMeta.times, snap.sales, protectedSales);
+    watermarks.sales = maxIsoStamp(salesMeta.docs, 'updatedAt', watermarks.sales);
+  }
+
+  if (customersMeta && typeof db.customers?.toArray === 'function') {
+    const protectedCustomers = new Set<string>([
+      ...(box.upserts.customers ?? []),
+      ...(box.deletes.customers ?? []),
+      ...inFlightKeys('customers'),
+    ]);
+    const prevCustSnap = snap.customers ?? {};
+    for (const doc of customersMeta.docs) {
+      const id = documentId(doc.name);
+      if (!doc.fields || protectedCustomers.has(id)) continue;
+      const phoneId = normalizePhone(id) || id;
+      const existing = await db.customers.get(phoneId);
+      const time = customersMeta.times[id] ?? '';
+      if (!existing || prevCustSnap[id] !== time) {
+        await applyCustomerDoc(doc, time);
+        customersPulled++;
+      }
+    }
+    const localCustomers = await db.customers.toArray();
+    const localOnlyIds = localCustomers
+      .map((c) => normalizePhone(c.phone || c.id) || c.id)
+      .filter((id) => Boolean(id) && !(id in customersMeta.times) && !protectedCustomers.has(id));
+    if (localOnlyIds.length > 0) {
+      await runWithConcurrency(localOnlyIds, PULL_CONCURRENCY, (id) => pushCustomer(id));
+    }
+    snap.customers = mergePulledSnapshot(customersMeta.times, snap.customers, protectedCustomers);
+  }
+
+  await reconcileCustomersFromSales().catch(() => 0);
+  await writeSnapshot(snap);
+  await writeWatermarks(watermarks);
+  setStatus({ state: 'idle', lastSync: Date.now(), error: undefined, rateLimited: false, retryAt: undefined });
+  return { salesPulled, customersPulled, ok: true };
 }
 
 export function pushStock(ids: Iterable<string>): void {

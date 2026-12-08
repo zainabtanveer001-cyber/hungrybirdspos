@@ -1,6 +1,7 @@
 import { db } from './db';
 import { logAudit } from './audit';
 import { STATUS_LABEL, setOrderStatus } from './onlineOrders';
+import { isActiveSale } from './orderSearch';
 import { pushOrder } from './sync';
 import type { Delivery, OnlineOrder, OnlineOrderStatus, Sale } from './db/types';
 
@@ -9,25 +10,27 @@ import type { Delivery, OnlineOrder, OnlineOrderStatus, Sale } from './db/types'
  * Falls back across `onlineOrderId`, timestamp+id, same-device `id`, and cross-device `localId`+phone.
  */
 export function findLinkedSale(delivery: Delivery, sales: readonly Sale[]): Sale | undefined {
+  const activeSales = sales.filter(isActiveSale);
+  const pool = activeSales.length > 0 ? activeSales : sales;
   if (delivery.onlineOrderCloudId) {
-    const byCloudOrder = sales.find((s) => s.onlineOrderId === delivery.onlineOrderCloudId);
+    const byCloudOrder = pool.find((s) => s.onlineOrderId === delivery.onlineOrderCloudId);
     if (byCloudOrder) return byCloudOrder;
   }
 
   if (delivery.saleId === undefined) return undefined;
 
-  const byStamp = sales.find(
+  const byStamp = pool.find(
     (s) => (s.id === delivery.saleId || s.localId === delivery.saleId) && s.timestamp === delivery.createdAt,
   );
   if (byStamp) return byStamp;
 
-  const byDeliveryId = sales.find((s) => s.id === delivery.saleId && s.orderType === 'DELIVERY');
+  const byDeliveryId = pool.find((s) => s.id === delivery.saleId && s.orderType === 'DELIVERY');
   if (byDeliveryId) return byDeliveryId;
 
-  const byId = sales.find((s) => s.id === delivery.saleId);
+  const byId = pool.find((s) => s.id === delivery.saleId);
   if (byId) return byId;
 
-  return sales.find(
+  return pool.find(
     (s) =>
       s.localId === delivery.saleId &&
       s.orderType === 'DELIVERY' &&

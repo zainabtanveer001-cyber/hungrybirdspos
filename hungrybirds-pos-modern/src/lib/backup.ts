@@ -1,6 +1,8 @@
 import { db } from './db';
 import { normalizeUsername } from './auth';
 import { sha256 } from './crypto';
+import { normalizePhone } from './customers';
+import { mergeCustomerRecords } from './syncMap';
 import type { User, UserRole } from './db/types';
 
 export const BACKUP_FORMAT = 'hungrybirds-pos-backup';
@@ -157,8 +159,48 @@ export async function importBackup(text: string, actor: string): Promise<ImportS
     for (const name of names) {
       const sanitized = sanitizeTableRows(name, parsed.tables[name]);
       if (!sanitized.length) continue;
-      await db.table(name).bulkPut(sanitized);
-      counts[name] = sanitized.length;
+      if (name === 'customers') {
+        let importedCustomers = 0;
+        for (const row of sanitized) {
+          const normPhone = normalizePhone(String(row.phone ?? row.id ?? ''));
+          const key = normPhone || String(row.id ?? '').trim();
+          if (!key) continue;
+          const existing = await db.customers.get(key);
+          const merged = mergeCustomerRecords(existing, {
+            ...(row as any),
+            id: key,
+            phone: normPhone || String(row.phone ?? key),
+          });
+          await db.customers.put(merged);
+          importedCustomers++;
+        }
+        counts[name] = importedCustomers;
+      } else if (name === 'sales') {
+        let importedSales = 0;
+        for (const row of sanitized as any[]) {
+          const rawId = Number(row.id);
+          const existing = Number.isInteger(rawId) && rawId > 0 ? await db.sales.get(rawId) : undefined;
+          const sameSale =
+            existing &&
+            ((row.cloudId && existing.cloudId === row.cloudId) ||
+              (row.timestamp && existing.timestamp === row.timestamp && Number(existing.total) === Number(row.total)));
+          if (existing && !sameSale) {
+            const { id: _dropId, ...rest } = row;
+            await db.sales.add({
+              ...rest,
+              ...(Number.isInteger(rawId) && rawId > 0 ? { localId: rest.localId ?? rawId } : {}),
+              ...(rest.orderNumber ? {} : Number.isInteger(rawId) && rawId > 0 ? { orderNumber: `HBR-${rawId}` } : {}),
+            });
+          } else {
+            await db.sales.put(row);
+          }
+          importedSales++;
+        }
+        counts[name] = importedSales;
+      } else {
+        await db.table(name).bulkPut(sanitized);
+        counts[name] = sanitized.length;
+      }
     }
     for (const user of usersToWrite) {
       const existing = await db.users.where('username').equals(user.username).first();

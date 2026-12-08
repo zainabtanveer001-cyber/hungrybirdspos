@@ -124,6 +124,9 @@ let bootstrap: Promise<void> | null = null;
 /** Idempotent across StrictMode double-mounts and HMR. */
 export function initializeApp(): Promise<void> {
   bootstrap ??= (async () => {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      void navigator.storage.persist().catch(() => {});
+    }
     await ensureDefaultUsers();
     await ensureDefaultCategories();
     await ensureShiftStart();

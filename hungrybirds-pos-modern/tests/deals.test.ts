@@ -631,10 +631,12 @@ describe('Custom Deals / Combos', () => {
     expect(store.inventory.get('inv_dough')?.stock).toBe(19.5); // 19 + 0.5
     expect(store.inventory.get('inv_cheese')?.stock).toBe(9.75); // 9.5 + 0.25
 
-    // 4. Reopen/void the remaining 1 deal on the sale cleanly (verifies db.menu tx scope + remaining restoration)
+    // 4. Reopen/void the remaining 1 deal on the sale cleanly (verifies db.menu tx scope, archival retention & remaining restoration)
     const updatedSale = store.sales.get(saleId)!;
     await reopenSale(updatedSale, 'owner');
-    expect(store.sales.has(saleId)).toBe(false);
+    const archived = store.sales.get(saleId);
+    expect(archived?.voided).toBe(true);
+    expect(archived?.voidReason).toBe('REPLACED_BY_EDIT');
     expect(store.inventory.get('inv_bun')?.stock).toBe(46); // +2 fallback
     expect(store.inventory.get('inv_patty')?.stock).toBe(50);
     expect(store.inventory.get('inv_dough')?.stock).toBe(20);

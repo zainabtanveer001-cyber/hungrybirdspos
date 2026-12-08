@@ -58,7 +58,7 @@ export function KitchenDisplayModal({ onClose, notify }: {
         items: h.items || [],
       })),
     ...recentSales
-      .filter((s): s is Sale & { id: number } => s.id != null && !s.refundStatus)
+      .filter((s): s is Sale & { id: number } => s.id != null && !s.voided && !s.refundStatus)
       .map((s) => ({
         key: `sale-${s.id}`,
         source: 'sale' as const,

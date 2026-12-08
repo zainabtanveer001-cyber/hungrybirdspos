@@ -6,6 +6,7 @@ import { buildShiftCustomers } from './customers';
 import { collectLineIngredientRequirements } from './deals';
 import { clearShiftStockDeltas } from './inventory';
 import { collectModifierIngredientUsage } from './modifiers';
+import { isActiveSale } from './orderSearch';
 import { summarizeSalesPriceOverrides } from './priceOverride';
 import type { PriceOverrideSummary } from './priceOverride';
 import { isApproved } from './suppliers';
@@ -311,6 +312,7 @@ export function getSalesForShift(
   const endMs = new Date(shift.closedAt).getTime();
   return sales
     .filter((sale) => {
+      if (!isActiveSale(sale)) return false;
       if (sale.shiftId) return sale.shiftId === shift.id;
       const at = new Date(sale.timestamp).getTime();
       return Number.isFinite(at) && at >= startMs && at <= endMs;
@@ -322,7 +324,7 @@ export function getSalesForShift(
 export function getCurrentShiftSales(sales: Sale[], startedAt: string): Sale[] {
   const from = new Date(startedAt).getTime();
   return sales
-    .filter((sale) => !sale.shiftId && new Date(sale.timestamp).getTime() >= from)
+    .filter((sale) => isActiveSale(sale) && !sale.shiftId && new Date(sale.timestamp).getTime() >= from)
     .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
 }
 

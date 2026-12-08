@@ -6,6 +6,7 @@ const ALL_COLLECTION_NAMES = [
   'menu',
   'inventory',
   'suppliers',
+  'customers',
   'heldOrders',
   'deliveries',
   'expenses',
@@ -25,6 +26,7 @@ interface StoreState {
   menu: Map<string, any>;
   inventory: Map<string, any>;
   suppliers: Map<string, any>;
+  customers: Map<string, any>;
   heldOrders: Map<number, any>;
   deliveries: Map<number, any>;
   expenses: Map<number, any>;
@@ -49,6 +51,7 @@ function createDeviceStore(): StoreState {
     menu: new Map(),
     inventory: new Map(),
     suppliers: new Map(),
+    customers: new Map(),
     heldOrders: new Map(),
     deliveries: new Map(),
     expenses: new Map(),
@@ -106,6 +109,7 @@ const mockDb = {
   menu: makeKeyedTable(() => activeStore.menu),
   inventory: makeKeyedTable(() => activeStore.inventory),
   suppliers: makeKeyedTable(() => activeStore.suppliers),
+  customers: makeKeyedTable(() => activeStore.customers),
   heldOrders: makeKeyedTable(() => activeStore.heldOrders),
   deliveries: makeKeyedTable(() => activeStore.deliveries),
   expenses: makeKeyedTable(() => activeStore.expenses),
@@ -726,19 +730,22 @@ describe('live multi-device operational sync (held orders, sale updates, shift s
     expect(syncedOnB?.refundedAmount).toBe(500);
     expect(deviceB.sales.has(99)).toBe(true);
 
-    // Device A voids Sale #1 -> Device B removes Sale #1 but keeps #99
+    // Device A soft-voids Sale #1 -> Device B preserves Sale #1 as voided:true and keeps #99
     activeStore = deviceA;
     vi.resetModules();
     const syncA3 = await loadSyncWithToken();
-    deviceA.sales.delete(1);
+    deviceA.sales.set(1, { ...deviceA.sales.get(1), voided: true, voidReason: 'VOIDED' });
     await syncA3.deleteSale('CLOUD_1');
 
     activeStore = deviceB;
     vi.resetModules();
     const syncB3 = await loadSyncWithToken();
     await syncB3.syncNow();
-    expect([...deviceB.sales.values()].some((s) => s.cloudId === 'CLOUD_1')).toBe(false);
+    const voidedOnB = [...deviceB.sales.values()].find((s) => s.cloudId === 'CLOUD_1');
+    expect(voidedOnB).toBeDefined();
+    expect(voidedOnB?.voided).toBe(true);
     expect(deviceB.sales.has(99)).toBe(true);
+    expect(cloud.collections.sales.has('CLOUD_1')).toBe(true);
   });
 
   it('syncs shared shop settings (opening cash, blind shift reports) and deletes across devices', async () => {
@@ -954,11 +961,11 @@ describe('Firestore 429 quota protection & incremental/manifest sync efficiency'
     expect(cloud.requests.some((r) => r.method === 'POST' && r.path === ':runQuery')).toBe(true);
     expect(cloud.requests.some((r) => r.method === 'GET' && r.path === '/sales')).toBe(false);
 
-    // Device A voids Sale #1 -> Device B removes CLOUD_1 via v_voids tombstone
+    // Device A voids Sale #1 -> Device B preserves CLOUD_1 with voided:true via v_voids tombstone (never HTTP DELETE)
     activeStore = deviceA;
     vi.resetModules();
     const syncA3 = await loadSyncWithToken();
-    deviceA.sales.delete(1);
+    deviceA.sales.set(1, { ...deviceA.sales.get(1), voided: true, voidReason: 'VOIDED' });
     await syncA3.deleteSale('CLOUD_1');
 
     activeStore = deviceB;
@@ -967,8 +974,10 @@ describe('Firestore 429 quota protection & incremental/manifest sync efficiency'
     cloud.clearRequests();
     await syncB3.syncNow({ mode: 'poll' });
 
-    expect([...deviceB.sales.values()].some((s) => s.cloudId === 'CLOUD_1')).toBe(false);
+    const voidedOnB2 = [...deviceB.sales.values()].find((s) => s.cloudId === 'CLOUD_1');
+    expect(voidedOnB2?.voided).toBe(true);
     expect([...deviceB.sales.values()].some((s) => s.cloudId === 'CLOUD_2')).toBe(true);
+    expect(cloud.requests.some((r) => r.method === 'DELETE' && r.path.startsWith('/sales'))).toBe(false);
     expect(cloud.requests.some((r) => r.method === 'GET' && r.path === '/sales')).toBe(false);
   });
 
@@ -1149,5 +1158,138 @@ describe('Firestore 429 quota protection & incremental/manifest sync efficiency'
     expect(decodeValue(cloudFields.eta)).toBe('20 mins');
     const outboxAfter = JSON.parse(activeStore.settings.get('sync.outbox')!.value);
     expect(outboxAfter.upserts.onlineOrders).toEqual([]);
+  });
+
+  it('syncs customers append-only across devices without ever deleting local profiles', async () => {
+    const cloud = createMockCloud();
+    vi.stubGlobal('fetch', cloud.fetchMock);
+
+    const deviceA = createDeviceStore();
+    deviceA.customers.set('03092612601', {
+      id: '03092612601',
+      phone: '03092612601',
+      name: 'Ahsan Sab',
+      totalOrders: 4,
+      totalSpent: 6400,
+      loyaltyPoints: 64,
+      lastVisit: '2026-11-29T12:00:00.000Z',
+      createdAt: '2026-01-01T10:00:00.000Z',
+      updatedAt: '2026-11-29T12:00:00.000Z',
+    });
+    activeStore = deviceA;
+    const syncA = await loadSyncWithToken();
+    await syncA.pushCustomer('03092612601');
+    await syncA.flushVersionManifest();
+    expect(cloud.collections.customers.has('03092612601')).toBe(true);
+
+    // Device B already has a local-only customer that must NEVER be pruned even if absent from cloud
+    const deviceB = createDeviceStore();
+    deviceB.customers.set('03009998877', {
+      id: '03009998877',
+      phone: '03009998877',
+      name: 'Local VIP',
+      totalOrders: 2,
+      totalSpent: 2000,
+      loyaltyPoints: 20,
+      createdAt: '2026-02-01T10:00:00.000Z',
+      updatedAt: '2026-11-28T10:00:00.000Z',
+    });
+    activeStore = deviceB;
+    vi.resetModules();
+    const syncB = await loadSyncWithToken();
+    await syncB.syncNow({ mode: 'full' });
+
+    expect(deviceB.customers.get('03092612601')?.name).toBe('Ahsan Sab');
+    expect(deviceB.customers.get('03092612601')?.totalOrders).toBe(4);
+    expect(deviceB.customers.get('03009998877')?.name).toBe('Local VIP');
+    expect(cloud.collections.customers.has('03009998877')).toBe(true);
+    expect(cloud.requests.some((r) => r.method === 'DELETE' && r.path.startsWith('/customers'))).toBe(false);
+  });
+
+  it('syncFullHistory pulls paginated sales and customers preserving cross-device orderNumber and shiftId', async () => {
+    const cloud = createMockCloud();
+    const docPage1 = {
+      name: 'projects/test-proj/databases/(default)/documents/sales/CLOUD_OLD_1',
+      fields: encodeFields({
+        localId: 104,
+        orderNumber: 'HBR-104',
+        shiftId: 'SHIFT_2025_01',
+        orderType: 'DELIVERY',
+        serverUser: 'cashier',
+        total: 1850,
+        subtotal: 1850,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        payments: [{ method: 'Cash', amount: 1850 }],
+        totalReceived: 1850,
+        totalChange: 0,
+        deliveryInfo: { name: 'Bilal', phone: '+92 309 2612601', address: 'Phase 5' },
+        items: [{ id: 'm1', menuItemId: 'm1', name: 'Zinger', price: 1850, qty: 1 }],
+        createdAt: '2025-05-10T18:00:00.000Z',
+        updatedAt: '2025-05-10T18:00:00.000Z',
+      }),
+      updateTime: '2025-05-10T18:00:00.000Z',
+    };
+    const docPage2 = {
+      name: 'projects/test-proj/databases/(default)/documents/sales/CLOUD_OLD_2',
+      fields: encodeFields({
+        localId: 205,
+        orderNumber: 'HBR-205',
+        shiftId: 'SHIFT_2026_02',
+        orderType: 'TAKEAWAY',
+        serverUser: 'owner',
+        total: 900,
+        subtotal: 900,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        payments: [{ method: 'Cash', amount: 900 }],
+        totalReceived: 900,
+        totalChange: 0,
+        items: [],
+        createdAt: '2026-02-14T19:00:00.000Z',
+        updatedAt: '2026-02-14T19:00:00.000Z',
+      }),
+      updateTime: '2026-02-14T19:00:00.000Z',
+    };
+
+    const paginatedFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const urlStr = String(input);
+      if (urlStr.includes('/sales?') && (!init?.method || init.method === 'GET')) {
+        const parsed = new URL(urlStr);
+        const token = parsed.searchParams.get('pageToken');
+        if (!token) {
+          return new Response(JSON.stringify({ documents: [docPage1], nextPageToken: 'PAGE_2' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ documents: [docPage2] }), { status: 200 });
+      }
+      return cloud.fetchMock(input, init);
+    });
+    vi.stubGlobal('fetch', paginatedFetch);
+
+    activeStore = createDeviceStore();
+    const sync = await loadSyncWithToken();
+    const result = await sync.syncFullHistory();
+
+    expect(result.ok).toBe(true);
+    expect(result.salesPulled).toBe(2);
+    const pulled = [...activeStore.sales.values()];
+    const order104 = pulled.find((s) => s.orderNumber === 'HBR-104');
+    const order205 = pulled.find((s) => s.orderNumber === 'HBR-205');
+    expect(order104?.localId).toBe(104);
+    expect(order104?.shiftId).toBe('SHIFT_2025_01');
+    expect(order205?.localId).toBe(205);
+    expect(order205?.shiftId).toBe('SHIFT_2026_02');
+    // Also backfilled customer via normalizePhone('+92 309 2612601') -> '923092612601'
+    expect(activeStore.customers.has('923092612601')).toBe(true);
   });
 });

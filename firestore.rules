@@ -92,11 +92,12 @@ service cloud.firestore {
         }
 
         // POS-only collections: never touched by the customer website.
+        // Append/update only — orders must never be permanently deleted.
         match /sales/{saleId} {
             allow read: if isStaff();
             allow create: if isCashierOrAbove();
             allow update: if isStaff();
-            allow delete: if isManagerOrOwner();
+            allow delete: if false;
         }
 
         match /inventory/{itemId} {
@@ -233,9 +234,11 @@ service cloud.firestore {
             allow write: if isManagerOrOwner();
         }
 
+        // Permanent CRM profiles: cashiers/staff may create & update, never delete.
         match /customers/{customerId} {
             allow read: if isStaff();
-            allow write: if isCashierOrAbove();
+            allow create, update: if isCashierOrAbove();
+            allow delete: if false;
         }
     }
 }

@@ -5,6 +5,7 @@ import { DEFAULT_PRINTER_SETTINGS, getPrinterSettings, printRaw } from './printe
 import type { PrinterSettings } from './printer';
 import type { CartItem, Sale } from './db/types';
 import { EscPosEncoder } from './escpos';
+import { getSaleOrderNumber } from './orderSearch';
 import { buildCenteredLogoRaster, RECEIPT_LOGO_DATA_URI } from './receiptLogo';
 import { buildQrRaster, buildQrSvg, normalizeQrUrl } from './receiptQr';
 
@@ -229,7 +230,7 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
     encoder.text('KITCHEN ORDER (KOT)');
     encoder.setSize(0, 0);
     encoder.text(orderBadge);
-    encoder.text(`Bill #HBR-${sale.id ?? ''}  |  ${formatBillTimestamp(sale.timestamp)}`);
+    encoder.text(`Bill #${getSaleOrderNumber(sale) || 'HBR-'}  |  ${formatBillTimestamp(sale.timestamp)}`);
     encoder.text(`By: ${sale.serverUser || 'Staff'}`);
     if (cust && (cust.name || cust.phone)) {
       encoder.text(lightRule);
@@ -323,7 +324,7 @@ export function generateEscPosReceipt(sale: Sale, settings: PrinterSettings): Ui
   encoder.align('left');
   encoder.text(heavyRule);
   if (settings.printOrderDetails) {
-    const billNo = `Bill #HBR-${sale.id ?? ''}`;
+    const billNo = `Bill #${getSaleOrderNumber(sale) || 'HBR-'}`;
     const dateStr = formatBillTimestamp(sale.timestamp);
     encoder.text(formatTwoCol(billNo, dateStr, cols));
 
@@ -746,7 +747,7 @@ export async function shareReceipt(
 
 /** Plain-text receipt lines used for WhatsApp sharing and unit testing. */
 export function receiptLines(sale: Sale, settings: PrinterSettings = DEFAULT_PRINTER_SETTINGS): string[] {
-  const lines: string[] = [`Order #${sale.id}`, formatDate(sale.timestamp, settings.dateFormat)];
+  const lines: string[] = [`Order #${sale.localId ?? sale.id}`, formatDate(sale.timestamp, settings.dateFormat)];
   lines.push(
     `Server: ${sale.serverUser || 'Staff'}`,
     `Type: ${sale.orderType}${sale.tableNumber ? ` (${sale.tableNumber})` : ''}`,
@@ -807,7 +808,7 @@ export function receiptText(sale: Sale, settings: PrinterSettings = DEFAULT_PRIN
   if (settings.printOrderDetails) {
     blocks.push(
       [
-        `🧾 *ORDER RECEIPT* · *#HBR-${sale.id ?? ''}*`,
+        `🧾 *ORDER RECEIPT* · *#${getSaleOrderNumber(sale) || 'HBR-'}*`,
         formatWhatsAppOrderType(sale.orderType, sale.tableNumber),
         `📅 ${formatWhatsAppTimestamp(sale.timestamp, settings.dateFormat)}`,
         `👤 Cashier: ${sale.serverUser || 'Staff'}`,
@@ -1024,7 +1025,7 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
       <div class="inv-banner">KITCHEN ORDER (KOT)</div>
       <div class="k-badge">${escapeHtml(orderBadge)}</div>
       <div class="k-meta">
-        <p>Bill #HBR-${escapeHtml(sale.id)} | ${escapeHtml(formatBillTimestamp(sale.timestamp))}</p>
+        <p>Bill #${escapeHtml(getSaleOrderNumber(sale) || 'HBR-')} | ${escapeHtml(formatBillTimestamp(sale.timestamp))}</p>
         <p>By: ${escapeHtml(sale.serverUser || 'Staff')}</p>
       </div>
       ${
@@ -1063,13 +1064,13 @@ export function receiptDocument(sale: Sale, settings: PrinterSettings): string {
 
   const orderDetails = settings.printOrderDetails
     ? `<div class="meta-block">
-    <div class="row strong"><span>Bill #HBR-${escapeHtml(sale.id)}</span><span>${escapeHtml(formatBillTimestamp(sale.timestamp))}</span></div>
+    <div class="row strong"><span>Bill #${escapeHtml(getSaleOrderNumber(sale) || 'HBR-')}</span><span>${escapeHtml(formatBillTimestamp(sale.timestamp))}</span></div>
     <div class="row"><span>Cashier: ${escapeHtml(sale.serverUser || 'Staff')}</span><span>${
       sale.orderType === 'DINE_IN'
         ? `Table: ${escapeHtml(sale.tableNumber || 'Counter')}`
         : `Type: ${escapeHtml(sale.orderType.replace('_', ' '))}`
     }</span></div>
-    <div class="sr-only">Order ID: #${escapeHtml(sale.id)} | Date: ${escapeHtml(formatDate(sale.timestamp, settings.dateFormat))} | Server: ${escapeHtml(sale.serverUser || 'Staff')} | Type: ${escapeHtml(sale.orderType)}</div>
+    <div class="sr-only">Order ID: #${escapeHtml(sale.localId ?? sale.id)} | Date: ${escapeHtml(formatDate(sale.timestamp, settings.dateFormat))} | Server: ${escapeHtml(sale.serverUser || 'Staff')} | Type: ${escapeHtml(sale.orderType)}</div>
   </div>`
     : '';
 

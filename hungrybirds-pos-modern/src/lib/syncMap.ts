@@ -1,4 +1,4 @@
-import type { OnlineOrder, OnlineOrderStatus, Sale } from './db/types';
+import type { Customer, OnlineOrder, OnlineOrderStatus, Sale } from './db/types';
 
 // Firestore REST values are typed wrappers; everything the POS owns is plain JSON.
 // Pure (no db, no network) so the mapping can be unit-tested without IndexedDB.
@@ -130,13 +130,101 @@ export function localOrderPatch(order: OnlineOrder): Record<string, unknown> {
 }
 
 export function cloudSaleToLocal(cloudId: string, data: Record<string, any>): Sale {
+  const localId = Number(data.localId) || undefined;
+  const orderNumber =
+    typeof data.orderNumber === 'string' && data.orderNumber.trim()
+      ? data.orderNumber.trim()
+      : localId
+        ? `HBR-${localId}`
+        : undefined;
   return {
     ...data,
     id: undefined,
     cloudId,
-    localId: Number(data.localId) || undefined,
+    localId,
+    ...(orderNumber ? { orderNumber } : {}),
+    ...(typeof data.shiftId === 'string' && data.shiftId.trim() ? { shiftId: data.shiftId.trim() } : {}),
+    ...(data.voided !== undefined ? { voided: Boolean(data.voided) } : {}),
+    ...(data.voidedAt ? { voidedAt: toIso(data.voidedAt) ?? String(data.voidedAt) } : {}),
+    ...(data.voidedBy ? { voidedBy: String(data.voidedBy) } : {}),
+    ...(data.voidReason === 'VOIDED' || data.voidReason === 'REPLACED_BY_EDIT'
+      ? { voidReason: data.voidReason }
+      : {}),
     timestamp: toIso(data.createdAt) ?? toIso(data.timestamp) ?? new Date().toISOString(),
   } as Sale;
+}
+
+/**
+ * Merges two CRM customer snapshots without ever discarding a saved profile, name,
+ * visit history, or higher cumulative order/point metrics.
+ */
+export function mergeCustomerRecords(
+  local: Partial<Customer> | undefined,
+  remote: Partial<Customer>,
+  fallbackStamp?: string,
+): Customer {
+  const digits = String(remote.phone || remote.id || local?.phone || local?.id || '').replace(/\D/g, '');
+  const id = String(remote.id || local?.id || digits).trim();
+  const phone = digits || String(remote.phone || local?.phone || id).trim();
+
+  const localUpdated = stampMs(local?.updatedAt);
+  const remoteUpdated = stampMs(remote.updatedAt) || stampMs(fallbackStamp);
+  const remoteName = String(remote.name || '').trim();
+  const localName = String(local?.name || '').trim();
+  const name =
+    remoteName && localName
+      ? remoteUpdated >= localUpdated
+        ? remoteName
+        : localName
+      : remoteName || localName;
+
+  const remoteAddress = String(remote.address || '').trim();
+  const localAddress = String(local?.address || '').trim();
+  const address =
+    remoteAddress && localAddress
+      ? remoteUpdated >= localUpdated
+        ? remoteAddress
+        : localAddress
+      : remoteAddress || localAddress || undefined;
+
+  const localLastVisit = stampMs(local?.lastVisit);
+  const remoteLastVisit = stampMs(remote.lastVisit);
+  const lastVisit =
+    remoteLastVisit >= localLastVisit
+      ? toIso(remote.lastVisit) ?? local?.lastVisit
+      : toIso(local?.lastVisit) ?? remote.lastVisit;
+
+  const localCreated = stampMs(local?.createdAt);
+  const remoteCreated = stampMs(remote.createdAt);
+  let createdAt = new Date().toISOString();
+  if (localCreated && remoteCreated) {
+    createdAt =
+      localCreated <= remoteCreated
+        ? toIso(local?.createdAt) ?? String(local?.createdAt)
+        : toIso(remote.createdAt) ?? String(remote.createdAt);
+  } else if (localCreated) {
+    createdAt = toIso(local?.createdAt) ?? String(local?.createdAt);
+  } else if (remoteCreated) {
+    createdAt = toIso(remote.createdAt) ?? String(remote.createdAt);
+  } else if (toIso(fallbackStamp)) {
+    createdAt = toIso(fallbackStamp)!;
+  }
+
+  const maxUpdatedMs = Math.max(localUpdated, remoteUpdated);
+  const updatedAt = maxUpdatedMs > 0 ? new Date(maxUpdatedMs).toISOString() : new Date().toISOString();
+
+  return {
+    id,
+    phone,
+    name,
+    ...(address ? { address } : {}),
+    totalOrders: Math.max(Number(local?.totalOrders) || 0, Number(remote.totalOrders) || 0),
+    totalSpent: Math.max(Number(local?.totalSpent) || 0, Number(remote.totalSpent) || 0),
+    loyaltyPoints: Math.max(Number(local?.loyaltyPoints) || 0, Number(remote.loyaltyPoints) || 0),
+    ...(lastVisit ? { lastVisit } : {}),
+    createdAt,
+    updatedAt,
+  };
 }
 
 export interface MirrorReconcileInput {

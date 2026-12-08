@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   LayoutGrid, Globe, Archive, Bike, Users, BarChart3, TrendingUp,
   Boxes, Truck, Receipt, UserCog, Wallet, Clock, Printer, ScrollText,
-  ShieldCheck, ChevronLeft, ChevronRight, ChefHat, LogOut, EyeOff,
+  ShieldCheck, ChevronLeft, ChevronRight, ChefHat, LogOut, EyeOff, Search,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { db } from '../lib/db';
@@ -22,7 +22,7 @@ interface NavGroup {
   items: NavItem[];
 }
 
-export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOrders, onOpenDeliveries, onOpenCustomers, onOpenInventory, onOpenSuppliers, onOpenExpenses, onOpenAnalytics, onOpenPnl, onOpenStaff, onOpenOpeningCash, onOpenShiftSummary, onOpenBlindClose, onOpenActivityLog, onOpenPrinter, onOpenAdmin, onOpenOnlineOrders, onOpenKds }: {
+export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOrders, onOpenDeliveries, onOpenCustomers, onOpenSalesHistory, onOpenInventory, onOpenSuppliers, onOpenExpenses, onOpenAnalytics, onOpenPnl, onOpenStaff, onOpenOpeningCash, onOpenShiftSummary, onOpenBlindClose, onOpenActivityLog, onOpenPrinter, onOpenAdmin, onOpenOnlineOrders, onOpenKds }: {
   role: UserRole;
   username: string;
   /** Drawer state below the lg breakpoint, where the sidebar overlays the POS. */
@@ -32,6 +32,7 @@ export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOr
   onOpenHeldOrders: () => void;
   onOpenDeliveries: () => void;
   onOpenCustomers: () => void;
+  onOpenSalesHistory?: () => void;
   onOpenInventory: () => void;
   onOpenSuppliers: () => void;
   onOpenExpenses: () => void;
@@ -56,7 +57,7 @@ export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOr
       db.sales.where('timestamp').above(cutoff).toArray(),
     ]);
     const activeHeld = held.filter((h) => (h.kitchenStatus || 'PREPARING') !== 'SERVED').length;
-    const activeSales = recent.filter((s) => !s.refundStatus && (s.kitchenStatus || 'PREPARING') !== 'SERVED').length;
+    const activeSales = recent.filter((s) => !s.voided && !s.refundStatus && (s.kitchenStatus || 'PREPARING') !== 'SERVED').length;
     return activeHeld + activeSales;
   }, []) ?? 0;
   const pendingDeliveries = useLive(() => db.deliveries.where('status').notEqual('COMPLETED').count(), []) ?? 0;
@@ -72,6 +73,7 @@ export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOr
         { label: 'Held orders', icon: Archive, badge: heldCount, onClick: onOpenHeldOrders },
         { label: 'Deliveries', icon: Bike, badge: pendingDeliveries, onClick: onOpenDeliveries },
         { label: 'Customers', icon: Users, onClick: onOpenCustomers },
+        { label: 'Order history & search', icon: Search, onClick: onOpenSalesHistory },
       ],
     },
     {

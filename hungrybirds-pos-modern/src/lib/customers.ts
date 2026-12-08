@@ -1,5 +1,6 @@
 import { db } from './db';
 import { roundAmount } from './format';
+import { isActiveSale } from './orderSearch';
 import type { Customer, Sale } from './db/types';
 
 export const LOYALTY_EARN_RATE = 100; // Rs spent per point earned
@@ -118,7 +119,7 @@ export async function reverseCustomerSale(sale: Sale): Promise<void> {
  */
 export function buildShiftCustomers(sales: Sale[]): ShiftCustomerRow[] {
   const byKey = new Map<string, ShiftCustomerRow>();
-  const ordered = [...sales].sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
+  const ordered = sales.filter(isActiveSale).sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
 
   for (const sale of ordered) {
     const phone = saleCustomerPhone(sale);
@@ -182,7 +183,7 @@ export async function reconcileCustomersFromSales(): Promise<number> {
     }
   >();
 
-  const chronological = [...sales].sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
+  const chronological = sales.filter(isActiveSale).sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
   for (const sale of chronological) {
     const phone = saleCustomerPhone(sale);
     if (!phone) continue;

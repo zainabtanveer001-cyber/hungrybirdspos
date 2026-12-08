@@ -106,6 +106,7 @@ function linePaidRatios(sale: Sale): number[] {
 }
 
 export function refundableTotal(sale: Sale): number {
+  if (sale.voided) return 0;
   const everything = (sale.items || []).map((line, index) => ({ index, qty: remainingQty(line) }));
   return computeRefund(sale, everything).amount;
 }
@@ -164,6 +165,7 @@ export async function recordRefund(
   const preview = await db.transaction('rw', [db.sales, db.inventory, db.recipes, db.menu, db.customers], async () => {
     const sale = await db.sales.get(saleId);
     if (!sale) throw new Error('Sale record not found.');
+    if (sale.voided) throw new Error('Voided orders cannot be refunded.');
 
     const result = computeRefund(sale, lines);
     if (result.amount <= 0) throw new Error('Select at least one item quantity to refund.');

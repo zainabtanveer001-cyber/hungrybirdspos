@@ -7,6 +7,7 @@ import { buildShiftCustomers } from '../lib/customers';
 import type { ShiftCustomerRow } from '../lib/customers';
 import { datedFilename, downloadCsv } from '../lib/export';
 import { formatAmount } from '../lib/format';
+import { getSaleOrderNumber } from '../lib/orderSearch';
 import { summarizeSalesPriceOverrides } from '../lib/priceOverride';
 import { getSaleSharePhone, printReceipt, shareReceipt } from '../lib/receipt';
 import { computeDrawerVariance } from '../lib/shift';
@@ -74,7 +75,7 @@ export function ClosedShiftDetailView({
       const custPhone = sale.deliveryInfo?.phone || sale.customer?.phone || '';
       rows.push([
         'ORDER',
-        sale.id ?? '',
+        getSaleOrderNumber(sale) || sale.id || '',
         new Date(sale.timestamp).toLocaleString(),
         '',
         sale.serverUser || '',
@@ -275,7 +276,7 @@ export function ClosedShiftDetailView({
                   <div className="flex justify-between items-start gap-2">
                     <div className="min-w-0">
                       <p className="font-bold text-[#000000] tabular-nums">
-                        Order #{sale.id} · {sale.orderType.replace('_', ' ')}
+                        Order #{getSaleOrderNumber(sale) || sale.id} · {sale.orderType.replace('_', ' ')}
                         {sale.tableNumber ? ` (${sale.tableNumber})` : ''}
                       </p>
                       <p className="text-[#526066]">

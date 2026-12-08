@@ -188,6 +188,13 @@ export interface Sale {
   lockedCost?: number;
   /** Permanent link to `ClosedShiftRecord.id` stamped when this sale's shift closes. */
   shiftId?: string;
+  /** Immutable bill number stamped at checkout (e.g. "HBR-104") and preserved across devices. */
+  orderNumber?: string;
+  /** True when voided or replaced via Edit — row remains archived and searchable, excluded from revenue. */
+  voided?: boolean;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: 'VOIDED' | 'REPLACED_BY_EDIT';
   /** Firestore doc id once the sale has been pushed (append-only in the cloud). */
   cloudId?: string;
   onlineOrderId?: string | null;

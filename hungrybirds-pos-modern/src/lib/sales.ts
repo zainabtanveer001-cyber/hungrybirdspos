@@ -1,9 +1,11 @@
 import { db } from './db';
 import { logAudit } from './audit';
+import { formatAmount } from './format';
 import { reverseCustomerSale, upsertCustomer } from './customers';
 import { collectLineIngredientRequirements, fetchRecipesForLines } from './deals';
 import { collectModifierIngredientUsage } from './modifiers';
-import { deleteSale, pushSale, pushStock } from './sync';
+import { getSaleOrderNumber } from './orderSearch';
+import { pushSale, pushStock } from './sync';
 import type { CartItem, CustomerInfo, MenuItem, OrderType, PaymentDetail, Sale } from './db/types';
 
 export const MIN_DELIVERY_ORDER = 500;
@@ -103,6 +105,9 @@ export async function recordSale(input: SaleInput): Promise<number> {
       timestamp: new Date().toISOString(),
     };
     saleId = (await db.sales.add(sale)) as number;
+    if (typeof db.sales.update === 'function') {
+      await db.sales.update(saleId, { localId: saleId, orderNumber: `HBR-${saleId}` });
+    }
 
     const saleRecipes = await fetchRecipesForLines(sale.items, menuById, (id) =>
       db.recipes.where('menuItemId').equals(id).toArray(),
@@ -182,15 +187,78 @@ export async function restoreInventory(
   }
 }
 
-/** Pulls a completed sale back into the counter cart: restocks remaining qty, reverses CRM, deletes it, audits it. */
-export async function reopenSale(sale: Sale, user: string) {
+/**
+ * Soft-voids completed orders without deleting sales or customer profiles so every bill
+ * stays permanently stored and searchable by order # or phone while stock & CRM reverse.
+ */
+export async function voidSales(ids: number[], user: string, returnStock = true): Promise<Sale[]> {
   const menuById = await safeLoadMenuMap();
+  const voided: Sale[] = [];
+  const now = new Date().toISOString();
+
+  await db.transaction('rw', [db.sales, db.inventory, db.recipes, db.menu, db.deliveries, db.customers], async () => {
+    for (const id of ids) {
+      const sale = await db.sales.get(id);
+      if (!sale || sale.voided) continue;
+      if (returnStock) await restoreInventory(sale.items, menuById);
+      await reverseCustomerSale(sale);
+      const patch: Partial<Sale> = {
+        voided: true,
+        voidedAt: now,
+        voidedBy: user,
+        voidReason: 'VOIDED',
+        updatedAt: now,
+      };
+      if (sale.orderType === 'DELIVERY') patch.deliveryStatus = 'CANCELLED';
+      if (typeof db.sales.update === 'function') {
+        await db.sales.update(id, patch);
+      }
+      await db.deliveries.where('saleId').equals(id).delete();
+      voided.push({ ...sale, ...patch });
+    }
+  });
+
+  for (const sale of voided) {
+    if (sale.id != null) pushSale(sale.id);
+    await logAudit(
+      'SALE_DELETE',
+      `Order #${getSaleOrderNumber(sale) || sale.id} voided and archived (${formatAmount(sale.total)})`,
+      user,
+      sale.id,
+    );
+  }
+  return voided;
+}
+
+/**
+ * Pulls a completed sale back into the counter cart: restocks remaining qty, reverses CRM,
+ * soft-archives the original sale (`REPLACED_BY_EDIT`) instead of deleting it, and audits it.
+ */
+export async function reopenSale(sale: Sale, user: string) {
+  if (sale.voided) return;
+  const menuById = await safeLoadMenuMap();
+  const now = new Date().toISOString();
   await db.transaction('rw', [db.sales, db.inventory, db.recipes, db.menu, db.deliveries, db.customers], async () => {
     await restoreInventory(sale.items, menuById);
     await reverseCustomerSale(sale);
-    await db.sales.delete(sale.id!);
+    const patch: Partial<Sale> = {
+      voided: true,
+      voidedAt: now,
+      voidedBy: user,
+      voidReason: 'REPLACED_BY_EDIT',
+      updatedAt: now,
+    };
+    if (sale.orderType === 'DELIVERY') patch.deliveryStatus = 'CANCELLED';
+    if (typeof db.sales.update === 'function') {
+      await db.sales.update(sale.id!, patch);
+    }
     await db.deliveries.where('saleId').equals(sale.id!).delete();
   });
-  if (sale.cloudId) deleteSale(sale.cloudId);
-  await logAudit('SALE_EDIT', `Order #${sale.id} re-opened into cart for editing`, user, sale.id);
+  if (sale.id != null) pushSale(sale.id);
+  await logAudit(
+    'SALE_EDIT',
+    `Order #${getSaleOrderNumber(sale) || sale.id} re-opened into cart for editing (original archived)`,
+    user,
+    sale.id,
+  );
 }
