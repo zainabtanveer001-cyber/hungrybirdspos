@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 38 (Larger & Bolder `TOTAL AMOUNT` Receipt Typography)
+- **Current Phase:** Phase 3 Complete — Slice 39 (POS-Only `★ Favorites` Category)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-08
 
@@ -112,9 +112,13 @@
 - **Slice 38 — Larger & Bolder `TOTAL AMOUNT` Font on Receipts:**
   - **Thermal ESC/POS, HTML Print & Preview (`src/lib/receipt.ts`, `src/components/PrinterSettingsModal.tsx`):** Upgraded ESC/POS `TOTAL AMOUNT` and rupee total to double-width + double-height bold (`setSize(1, 1)` / `GS ! 0x11` with automatic centered 2-line fallback on narrow paper or multi-digit totals); styled HTML/System Printer `.grand-bar` and `.grand-amt` with larger ultra-bold sans-serif typography (`font-weight: 900`, `1.25em`/`1.12em` + `1.2em` amount) and enlarged the Live Thermal Receipt Preview total row (`text-sm`/`text-base font-black`).
   - Added unit test assertions in `tests/receipt.test.ts` verifying `GS ! 0x11`, bold-only ESC/POS bytes, and larger HTML grand-total typography across 80mm/58mm paper widths.
+- **Slice 39 — POS-Only `★ Favorites` Category (Custom Selection, Edit Mode & POS Sync):**
+  - **POS-Only Persistence & Multi-Device Sync (`src/lib/favorites.ts`, `src/lib/sync.ts`):** Added `POS_FAVORITES_SETTING_KEY` (`posFavoriteCards`) to `SYNCED_SETTING_KEYS` so favorites sync across all POS devices via `tableOrders/setting_posFavoriteCards` (`allow read, write: if isStaff()` in `firestore.rules`) without writing anything to public `/categories` or `/menu` (invisible on the customer website and neutral to category reports). Implemented `cardFavoriteKey()`, `parseFavoriteKeys()`, `resolveFavoriteEntries()`, `toggleFavoriteKey()`, `moveFavoriteKey()`, `pruneFavoriteKeys()`, `canManageFavorites()`, and `saveFavoriteKeys()`.
+  - **POS Menu Grid & Custom Reorder Modal (`src/components/MenuGrid.tsx`, `src/components/FavoritesManagerModal.tsx`, `src/App.tsx`):** Added `★ Favorites` as the first category tab (opens by default when populated, falls back to `All Items` when empty, while menu search continues searching the full menu); added `Edit Favorites` card quick-star mode and `Manage & Reorder` modal (`FavoritesManagerModal` with category/search filters and Up/Down custom ordering), gated strictly to `OWNER` and `MANAGER` roles while `CASHIER` and `WAITER` see and use the curated tab cleanly; pinned bound variant cards as whole cards (`group:<variantGroupId>`).
+  - Added 7 unit and SSR tests across `tests/favorites.test.ts` (4) and `tests/favoritesUi.test.tsx` (3).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **28 passed (28)** test files, **189 passed (189)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **30 passed (30)** test files, **196 passed (196)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
@@ -130,7 +134,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 189 Vitest unit & regression tests
+npm test          # Run 196 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173

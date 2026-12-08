@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-08] POS-Only `★ Favorites` Category (Slice 39)
+- **POS-Only Storage & Sync (`src/lib/favorites.ts`, `src/lib/sync.ts`):** Stored curated favorites under `db.settings` (`posFavoriteCards`) and added `posFavoriteCards` to `SYNCED_SETTING_KEYS` so POS terminals sync favorites via `tableOrders/setting_posFavoriteCards` (`isStaff()`-only in Firestore) while never modifying public `/categories` or `/menu` for the customer website.
+- **POS `★ Favorites` Tab, Edit Mode & Reorder Modal (`src/components/MenuGrid.tsx`, `src/components/FavoritesManagerModal.tsx`, `src/App.tsx`):** Made `★ Favorites` the default landing tab when populated (falling back to `All Items` when empty, while menu search still queries all dishes); added Owner/Manager-only `Edit Favorites` (tap any card on the POS grid to star/unstar without touching the cart) and `Manage & Reorder` (`FavoritesManagerModal` with category/search picker and Up/Down custom sorting, keeping multi-variant dishes pinned as whole variant cards).
+
 ## [2026-12-08] Larger & Bolder `TOTAL AMOUNT` Font on Receipts (Slice 38)
 - **Thermal ESC/POS, HTML Print & Preview (`src/lib/receipt.ts`, `src/components/PrinterSettingsModal.tsx`):** Upgraded the final `TOTAL AMOUNT` and rupee total on ESC/POS thermal bills to bold double-width + double-height (`setSize(1, 1)` / `GS ! 0x11` with clean wrapping fallback on 58mm/4+ digits); strengthened HTML/System Printer `.grand-bar` & `.grand-amt` to large ultra-bold sans-serif (`font-weight: 900`, `1.25em`/`1.12em` + `1.2em` amount) and enlarged the Live Thermal Receipt Preview total bar (`text-sm` / `text-base font-black`).
 
