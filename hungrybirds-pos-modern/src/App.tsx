@@ -632,6 +632,9 @@ function App() {
               hasAutoModifiers={(item) => resolveDishModifierGroups(item, modifierLibrary, 'pick').length > 0}
               cartQtyByMenuId={cartQtyByMenuId}
               lastAddedMenuId={lastAddedMenuId}
+              role={session.role}
+              username={session.username}
+              notify={notify}
             />
 
             <div id="posCartMobileAnchor" className="lg:hidden scroll-mb-24 scroll-mt-4">

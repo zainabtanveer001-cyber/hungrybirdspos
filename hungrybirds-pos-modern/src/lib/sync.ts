@@ -87,6 +87,7 @@ export const SYNCED_SETTING_KEYS = new Set([
   'printerSettings',
   'receiptSettings',
   'ownerPinHash',
+  'posFavoriteCards',
 ]);
 
 const TIER1_COLLECTIONS = [

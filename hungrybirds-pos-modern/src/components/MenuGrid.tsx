@@ -1,14 +1,26 @@
 import { useMemo, useState } from 'react';
-import { Check, Layers, Minus, Plus, Search, Tag, X } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { Check, Layers, Minus, Plus, Search, SlidersHorizontal, Star, Tag, X } from 'lucide-react';
 import { db } from '../lib/db';
 import { formatDealSummary } from '../lib/deals';
+import {
+  canManageFavorites,
+  cardFavoriteKey,
+  parseFavoriteKeys,
+  POS_FAVORITES_SETTING_KEY,
+  resolveFavoriteEntries,
+  saveFavoriteKeys,
+  toggleFavoriteKey,
+} from '../lib/favorites';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { buildMenuCards, formatVariantPriceRange, groupCartQty } from '../lib/variants';
-import type { MenuVariantGroup } from '../lib/variants';
-import type { Category, MenuItem } from '../lib/db/types';
+import type { MenuCardEntry, MenuVariantGroup } from '../lib/variants';
+import type { Category, MenuItem, UserRole } from '../lib/db/types';
+import { FavoritesManagerModal } from './FavoritesManagerModal';
 
 const ALL = 'ALL';
+const FAVORITES = 'POS_FAVORITES';
 
 interface MenuGridProps {
   onPick: (item: MenuItem) => void;
@@ -17,6 +29,10 @@ interface MenuGridProps {
   hasAutoModifiers?: (item: MenuItem) => boolean;
   cartQtyByMenuId?: Record<string, number>;
   lastAddedMenuId?: string | null;
+  role?: UserRole;
+  username?: string;
+  notify?: (message: string) => void;
+  initialFavorites?: string[];
 }
 
 export function MenuGrid({
@@ -26,14 +42,35 @@ export function MenuGrid({
   hasAutoModifiers,
   cartQtyByMenuId = {},
   lastAddedMenuId = null,
+  role,
+  username = 'Staff',
+  notify,
+  initialFavorites,
 }: MenuGridProps) {
   const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState(ALL);
+  const [userSelectedCategory, setUserSelectedCategory] = useState<string | null>(null);
+  const [editingFavorites, setEditingFavorites] = useState(false);
+  const [managingFavorites, setManagingFavorites] = useState(false);
 
   const categories = useLive(() => db.categories.toArray(), []) ?? [];
   const menu = useLive(() => db.menu.toArray(), []) ?? [];
+  const rawFavoritesSetting = useLive(() => db.settings.get(POS_FAVORITES_SETTING_KEY), []);
 
   const allCards = useMemo(() => buildMenuCards(menu), [menu]);
+
+  const canManage = canManageFavorites(role);
+  const favoriteKeys =
+    rawFavoritesSetting && 'value' in rawFavoritesSetting
+      ? parseFavoriteKeys(rawFavoritesSetting.value)
+      : (initialFavorites ?? []);
+  const favoriteSet = new Set(favoriteKeys);
+  const favoriteEntries = resolveFavoriteEntries(allCards, favoriteKeys);
+  const selectedCategory =
+    userSelectedCategory !== null
+      ? userSelectedCategory
+      : favoriteEntries.length > 0
+        ? FAVORITES
+        : ALL;
 
   const countByCategory = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -69,6 +106,33 @@ export function MenuGrid({
     return groups;
   }, [categories, menu, search, selectedCategory]);
 
+  const displayedGroups =
+    !search.trim() && selectedCategory === FAVORITES
+      ? favoriteEntries.length > 0
+        ? [{ category: { id: FAVORITES, name: '★ Favorites' } as Category, entries: favoriteEntries }]
+        : []
+      : grouped;
+
+  const showQuickStar = canManage && editingFavorites;
+
+  async function handleToggleFavorite(entry: MenuCardEntry, label: string) {
+    const key = cardFavoriteKey(entry);
+    const nextKeys = toggleFavoriteKey(favoriteKeys, key);
+    const added = nextKeys.includes(key);
+    await saveFavoriteKeys(nextKeys, username, allCards);
+    notify?.(added ? `Added "${label}" to ★ Favorites.` : `Removed "${label}" from ★ Favorites.`);
+  }
+
+  function handleToggleEditMode() {
+    setEditingFavorites((prev) => {
+      const next = !prev;
+      if (next && selectedCategory === FAVORITES && favoriteEntries.length === 0) {
+        setUserSelectedCategory(ALL);
+      }
+      return next;
+    });
+  }
+
   return (
     <div className="space-y-4">
       <div className="bg-white p-4 rounded-2xl border border-[#e0edff]">
@@ -97,15 +161,60 @@ export function MenuGrid({
       </div>
 
       <div className="bg-white p-4 rounded-2xl border border-[#e0edff]">
-        <h3 className="font-display text-xs font-medium uppercase tracking-normal text-[#526066] mb-3">
-          Menu Categories
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h3 className="font-display text-xs font-medium uppercase tracking-normal text-[#526066]">
+            Menu Categories
+          </h3>
+          {canManage && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleEditMode}
+                aria-pressed={editingFavorites}
+                className={`inline-flex items-center gap-1 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold border transition ${
+                  editingFavorites
+                    ? 'bg-amber-500 text-white border-amber-600'
+                    : 'bg-white text-[#273238] border-[#788991] hover:bg-[#eff6ff] hover:text-[#2941e0] hover:border-[#2941e0]'
+                }`}
+              >
+                <Star
+                  className={`w-3.5 h-3.5 ${editingFavorites ? 'fill-white text-white' : 'fill-amber-400 text-amber-500'}`}
+                  aria-hidden
+                />
+                {editingFavorites ? 'Done Editing' : 'Edit Favorites'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setManagingFavorites(true)}
+                className="inline-flex items-center gap-1 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold border border-[#788991] bg-white text-[#273238] hover:bg-[#eff6ff] hover:text-[#2941e0] hover:border-[#2941e0] transition"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden /> Manage &amp; Reorder
+              </button>
+            </div>
+          )}
+        </div>
         <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none" role="group" aria-label="Menu categories">
+          {(canManage || favoriteEntries.length > 0) && (
+            <CategoryButton
+              label="Favorites"
+              icon={
+                <Star
+                  className={`w-3.5 h-3.5 ${
+                    selectedCategory === FAVORITES ? 'fill-white text-white' : 'fill-amber-400 text-amber-500'
+                  }`}
+                  aria-hidden
+                />
+              }
+              count={favoriteEntries.length}
+              active={selectedCategory === FAVORITES}
+              onClick={() => setUserSelectedCategory(FAVORITES)}
+            />
+          )}
           <CategoryButton
             label="All Items"
             count={allCards.length}
             active={selectedCategory === ALL}
-            onClick={() => setSelectedCategory(ALL)}
+            onClick={() => setUserSelectedCategory(ALL)}
           />
           {categories.map((cat) => (
             <CategoryButton
@@ -113,21 +222,50 @@ export function MenuGrid({
               label={cat.name}
               count={countByCategory[cat.id] || 0}
               active={selectedCategory === cat.id}
-              onClick={() => setSelectedCategory(cat.id)}
+              onClick={() => setUserSelectedCategory(cat.id)}
             />
           ))}
         </div>
       </div>
 
       <div className="bg-white p-4 rounded-2xl border border-[#e0edff]">
-        {grouped.length === 0 ? (
+        {showQuickStar && (
+          <div
+            role="status"
+            className="mb-3 rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950"
+          >
+            <span className="font-medium">
+              <strong className="font-bold">Editing POS Favorites:</strong> Tap any card to pin or unpin it (POS-only, hidden from website).
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setManagingFavorites(true)}
+                className="px-2.5 min-h-7 rounded-[8px] bg-white border border-amber-400 text-amber-950 font-semibold hover:bg-amber-100 transition"
+              >
+                Reorder / Pick
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingFavorites(false)}
+                className="px-2.5 min-h-7 rounded-[8px] bg-amber-600 text-white font-semibold hover:bg-amber-700 transition"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
+        {displayedGroups.length === 0 ? (
           <div className="text-center py-6 space-y-2.5">
             <p className="text-[#616f75] text-sm">
               {search.trim()
                 ? `No items match "${search.trim()}".`
-                : 'No dishes available. Add some in Admin Settings.'}
+                : selectedCategory === FAVORITES
+                  ? 'No items in ★ Favorites yet. Pin your fast-moving dishes here (POS-only).'
+                  : 'No dishes available. Add some in Admin Settings.'}
             </p>
-            {search.trim() && (
+            {search.trim() ? (
               <button
                 type="button"
                 onClick={() => setSearch('')}
@@ -135,11 +273,30 @@ export function MenuGrid({
               >
                 Clear search
               </button>
-            )}
+            ) : selectedCategory === FAVORITES ? (
+              <div className="flex flex-wrap justify-center gap-2">
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={() => setManagingFavorites(true)}
+                    className="px-4 h-9 rounded-[8px] bg-[#2941e0] hover:bg-[#1f35c4] text-white text-xs font-semibold transition"
+                  >
+                    Pick Favorite Items
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setUserSelectedCategory(ALL)}
+                  className="px-4 h-9 rounded-[8px] border border-[#788991] bg-white text-xs font-medium text-[#273238] hover:bg-[#eff6ff] hover:text-[#2941e0] transition"
+                >
+                  View All Items
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="space-y-5">
-            {grouped.map((group) => (
+            {displayedGroups.map((group) => (
               <section key={group.category.id}>
                 <h4 className="font-display text-base font-medium text-[#273238] mb-2.5 flex items-center gap-2">
                   <span>{group.category.name}</span>
@@ -149,6 +306,9 @@ export function MenuGrid({
                 </h4>
                 <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
                   {group.entries.map((entry) => {
+                    const favKey = cardFavoriteKey(entry);
+                    const isFavorite = favoriteSet.has(favKey);
+
                     if (entry.kind === 'group') {
                       const groupQty = groupCartQty(entry.variants, cartQtyByMenuId);
                       const justAdded = entry.variants.some((v) => v.id === lastAddedMenuId);
@@ -156,14 +316,18 @@ export function MenuGrid({
                         <article
                           key={entry.groupId}
                           className={`menu-item-card relative w-full text-left rounded-2xl border bg-white overflow-hidden flex flex-col transition-all ${
-                            justAdded
-                              ? '!border-emerald-700 ring-2 ring-emerald-700/35 animate-cart-pop'
-                              : groupQty > 0
-                                ? '!border-[#2941e0] ring-1 ring-[#2941e0]/30'
+                            showQuickStar
+                              ? isFavorite
+                                ? '!border-amber-400 ring-2 ring-amber-400/50'
                                 : 'border-[#e0edff]'
+                              : justAdded
+                                ? '!border-emerald-700 ring-2 ring-emerald-700/35 animate-cart-pop'
+                                : groupQty > 0
+                                  ? '!border-[#2941e0] ring-1 ring-[#2941e0]/30'
+                                  : 'border-[#e0edff]'
                           }`}
                         >
-                          {justAdded ? (
+                          {justAdded && !showQuickStar ? (
                             <span
                               role="status"
                               className="pointer-events-none absolute top-2 left-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[11px] font-bold shadow-sm"
@@ -175,21 +339,40 @@ export function MenuGrid({
                               <Layers className="w-2.5 h-2.5" aria-hidden /> {entry.variants.length} options
                             </span>
                           )}
-                          {groupQty > 0 && (
+                          {showQuickStar ? (
                             <span
-                              aria-label={`${groupQty} in cart`}
-                              className={`pointer-events-none absolute top-2 right-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-sm tabular-nums ${
-                                justAdded ? 'bg-emerald-700 text-white' : 'bg-[#2941e0] text-white'
+                              className={`pointer-events-none absolute top-2 right-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-sm border ${
+                                isFavorite
+                                  ? 'bg-amber-500 text-white border-amber-600'
+                                  : 'bg-white/95 text-[#273238] border-[#d4d4d8]'
                               }`}
                             >
-                              ×{groupQty} in cart
+                              <Star className={`w-3 h-3 ${isFavorite ? 'fill-white' : ''}`} aria-hidden />
+                              {isFavorite ? 'Starred' : 'Pin'}
                             </span>
+                          ) : (
+                            groupQty > 0 && (
+                              <span
+                                aria-label={`${groupQty} in cart`}
+                                className={`pointer-events-none absolute top-2 right-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-sm tabular-nums ${
+                                  justAdded ? 'bg-emerald-700 text-white' : 'bg-[#2941e0] text-white'
+                                }`}
+                              >
+                                ×{groupQty} in cart
+                              </span>
+                            )
                           )}
 
                           <button
                             type="button"
-                            onClick={() => onPickGroup?.(entry)}
-                            title={`Choose option for ${entry.name}`}
+                            onClick={() =>
+                              showQuickStar ? void handleToggleFavorite(entry, entry.name) : onPickGroup?.(entry)
+                            }
+                            title={
+                              showQuickStar
+                                ? `${isFavorite ? 'Remove' : 'Add'} ${entry.name} ${isFavorite ? 'from' : 'to'} Favorites`
+                                : `Choose option for ${entry.name}`
+                            }
                             className="w-full text-left flex-1 flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2941e0]"
                           >
                             {entry.imageUrl ? (
@@ -216,14 +399,31 @@ export function MenuGrid({
                               <p className="text-[#2941e0] font-semibold text-xs sm:text-sm tabular-nums truncate">
                                 {formatVariantPriceRange(entry.minPrice, entry.maxPrice, formatAmount)}
                               </p>
-                              <button
-                                type="button"
-                                onClick={() => onPickGroup?.(entry)}
-                                aria-label={`Choose ${entry.name} option`}
-                                className="inline-flex items-center gap-0.5 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold bg-[#eff6ff] hover:bg-[#2941e0] text-[#2941e0] hover:text-white transition-colors shrink-0"
-                              >
-                                Select
-                              </button>
+                              {showQuickStar ? (
+                                <button
+                                  type="button"
+                                  aria-pressed={isFavorite}
+                                  onClick={() => void handleToggleFavorite(entry, entry.name)}
+                                  aria-label={`${isFavorite ? 'Remove' : 'Pin'} ${entry.name} ${isFavorite ? 'from' : 'to'} Favorites`}
+                                  className={`inline-flex items-center gap-1 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold transition-colors shrink-0 border ${
+                                    isFavorite
+                                      ? 'bg-amber-500 text-white border-amber-600 hover:bg-amber-600'
+                                      : 'bg-[#eff6ff] text-[#2941e0] border-[#e0edff] hover:bg-amber-50 hover:text-amber-900 hover:border-amber-300'
+                                  }`}
+                                >
+                                  <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-white' : ''}`} aria-hidden />
+                                  {isFavorite ? 'Starred' : 'Add to ★'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onPickGroup?.(entry)}
+                                  aria-label={`Choose ${entry.name} option`}
+                                  className="inline-flex items-center gap-0.5 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold bg-[#eff6ff] hover:bg-[#2941e0] text-[#2941e0] hover:text-white transition-colors shrink-0"
+                                >
+                                  Select
+                                </button>
+                              )}
                             </div>
                           </div>
                         </article>
@@ -245,14 +445,18 @@ export function MenuGrid({
                       <article
                         key={item.id}
                         className={`menu-item-card relative w-full text-left rounded-2xl border bg-white overflow-hidden flex flex-col transition-all ${
-                          justAdded
-                            ? '!border-emerald-700 ring-2 ring-emerald-700/35 animate-cart-pop'
-                            : inCartQty > 0
-                              ? '!border-[#2941e0] ring-1 ring-[#2941e0]/30'
+                          showQuickStar
+                            ? isFavorite
+                              ? '!border-amber-400 ring-2 ring-amber-400/50'
                               : 'border-[#e0edff]'
+                            : justAdded
+                              ? '!border-emerald-700 ring-2 ring-emerald-700/35 animate-cart-pop'
+                              : inCartQty > 0
+                                ? '!border-[#2941e0] ring-1 ring-[#2941e0]/30'
+                                : 'border-[#e0edff]'
                         }`}
                       >
-                        {justAdded ? (
+                        {justAdded && !showQuickStar ? (
                           <span
                             role="status"
                             className="pointer-events-none absolute top-2 left-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[11px] font-bold shadow-sm"
@@ -268,26 +472,43 @@ export function MenuGrid({
                             Per kg
                           </span>
                         ) : null}
-                        {inCartQty > 0 && (
+                        {showQuickStar ? (
                           <span
-                            aria-label={`${inCartQty} in cart`}
-                            className={`pointer-events-none absolute top-2 right-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-sm tabular-nums ${
-                              justAdded ? 'bg-emerald-700 text-white' : 'bg-[#2941e0] text-white'
+                            className={`pointer-events-none absolute top-2 right-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-sm border ${
+                              isFavorite
+                                ? 'bg-amber-500 text-white border-amber-600'
+                                : 'bg-white/95 text-[#273238] border-[#d4d4d8]'
                             }`}
                           >
-                            ×{inCartQty} in cart
+                            <Star className={`w-3 h-3 ${isFavorite ? 'fill-white' : ''}`} aria-hidden />
+                            {isFavorite ? 'Starred' : 'Pin'}
                           </span>
+                        ) : (
+                          inCartQty > 0 && (
+                            <span
+                              aria-label={`${inCartQty} in cart`}
+                              className={`pointer-events-none absolute top-2 right-2 z-10 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-sm tabular-nums ${
+                                justAdded ? 'bg-emerald-700 text-white' : 'bg-[#2941e0] text-white'
+                              }`}
+                            >
+                              ×{inCartQty} in cart
+                            </span>
+                          )
                         )}
 
                         <button
                           type="button"
-                          onClick={() => onPick(item)}
+                          onClick={() =>
+                            showQuickStar ? void handleToggleFavorite(entry, item.name) : onPick(item)
+                          }
                           title={
-                            item.soldByWeight
-                              ? `Weigh & add ${item.name}`
-                              : hasModifiers
-                                ? `Customize & add ${item.name}`
-                                : `Add ${item.name} to the order`
+                            showQuickStar
+                              ? `${isFavorite ? 'Remove' : 'Add'} ${item.name} ${isFavorite ? 'from' : 'to'} Favorites`
+                              : item.soldByWeight
+                                ? `Weigh & add ${item.name}`
+                                : hasModifiers
+                                  ? `Customize & add ${item.name}`
+                                  : `Add ${item.name} to the order`
                           }
                           className="w-full text-left flex-1 flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2941e0]"
                         >
@@ -316,7 +537,29 @@ export function MenuGrid({
                         </button>
 
                         <div className="px-3 pb-3 pt-1 space-y-2">
-                          {inCartQty > 0 ? (
+                          {showQuickStar ? (
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[#2941e0] font-semibold text-sm tabular-nums">
+                                  {formatAmount(item.price)}{item.soldByWeight ? '/kg' : ''}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                aria-pressed={isFavorite}
+                                onClick={() => void handleToggleFavorite(entry, item.name)}
+                                aria-label={`${isFavorite ? 'Remove' : 'Pin'} ${item.name} ${isFavorite ? 'from' : 'to'} Favorites`}
+                                className={`inline-flex items-center gap-1 px-2.5 min-h-8 rounded-[8px] text-xs font-semibold transition-colors shrink-0 border ${
+                                  isFavorite
+                                    ? 'bg-amber-500 text-white border-amber-600 hover:bg-amber-600'
+                                    : 'bg-[#eff6ff] text-[#2941e0] border-[#e0edff] hover:bg-amber-50 hover:text-amber-900 hover:border-amber-300'
+                                }`}
+                              >
+                                <Star className={`w-3.5 h-3.5 ${isFavorite ? 'fill-white' : ''}`} aria-hidden />
+                                {isFavorite ? 'Starred' : 'Add to ★'}
+                              </button>
+                            </div>
+                          ) : inCartQty > 0 ? (
                             <>
                               <div className="flex flex-wrap items-baseline gap-1.5">
                                 <p className="text-[#2941e0] font-semibold text-sm tabular-nums">
@@ -402,12 +645,24 @@ export function MenuGrid({
           </div>
         )}
       </div>
+
+      {managingFavorites && canManage && (
+        <FavoritesManagerModal
+          allCards={allCards}
+          categories={categories}
+          favoriteKeys={favoriteKeys}
+          username={username}
+          onClose={() => setManagingFavorites(false)}
+          notify={(msg) => notify?.(msg)}
+        />
+      )}
     </div>
   );
 }
 
-function CategoryButton({ label, count, active, onClick }: {
+function CategoryButton({ label, icon, count, active, onClick }: {
   label: string;
+  icon?: ReactNode;
   count: number;
   active: boolean;
   onClick: () => void;
@@ -423,6 +678,7 @@ function CategoryButton({ label, count, active, onClick }: {
           : 'bg-white text-[#273238] border-[#788991] hover:bg-[#eff6ff] hover:text-[#2941e0] hover:border-[#2941e0]'
       }`}
     >
+      {icon}
       <span>{label}</span>
       {count > 0 && (
         <span
