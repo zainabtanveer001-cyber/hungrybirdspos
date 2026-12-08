@@ -244,17 +244,21 @@ export function updateCartLineWeight(items: CartItem[], lineId: string, weightKg
   if (weightKg <= 0) return items.filter((i) => i.id !== lineId);
   const cleanKg = Math.round(weightKg * 1000) / 1000;
   const modSum = (target.modifiers || []).reduce((sum, m) => sum + (Number(m.price) || 0), 0);
-  const unitRate = target.unitRate ?? Math.max(0, (Number(target.price) || 0) - modSum);
-  return items.map((i) =>
-    i.id === lineId
-      ? {
-          ...i,
-          weightKg: cleanKg,
-          unitRate,
-          price: computeWeightedPrice(cleanKg, unitRate, modSum),
-        }
-      : i,
-  );
+  const unitRate = target.originalUnitRate ?? target.unitRate ?? Math.max(0, (Number(target.price) || 0) - modSum);
+  return items.map((i) => {
+    if (i.id !== lineId) return i;
+    const updated: CartItem = {
+      ...i,
+      weightKg: cleanKg,
+      unitRate,
+      price: computeWeightedPrice(cleanKg, unitRate, modSum),
+    };
+    delete updated.originalPrice;
+    delete updated.originalUnitRate;
+    delete updated.priceOverrideNote;
+    delete updated.priceOverrideBy;
+    return updated;
+  });
 }
 
 /**

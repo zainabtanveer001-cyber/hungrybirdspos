@@ -239,6 +239,50 @@ export function ShiftSummaryModal({
             )}
           </div>
           <Row label="Total discounts given" value={`- ${formatAmount(report?.totalDiscounts ?? 0)}`} valueClass="text-red-700" />
+          <div className="bg-[#f8fafd] p-3 rounded-[10px] border border-[#e0edff] space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-[#273238]">Instant Price Profit &amp; Loss</p>
+              {(report?.priceOverrides?.adjustedLineCount ?? 0) > 0 && (
+                <span className="text-[11px] text-[#526066] tabular-nums">
+                  {report?.priceOverrides?.adjustedLineCount} item(s) · {report?.priceOverrides?.adjustedOrderCount} order(s)
+                </span>
+              )}
+            </div>
+            {(report?.priceOverrides?.adjustedLineCount ?? 0) === 0 ? (
+              <p className="text-[#616f75]">No instant price changes recorded during this shift.</p>
+            ) : (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-[#273238]">Price profit (+above menu)</span>
+                  <strong className="text-emerald-800 tabular-nums">
+                    +{formatAmount(report?.priceOverrides?.profit ?? 0)}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#273238]">Price loss (-below menu)</span>
+                  <strong className="text-red-700 tabular-nums">
+                    -{formatAmount(report?.priceOverrides?.loss ?? 0)}
+                  </strong>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-[#e0edff]">
+                  <span className="font-semibold text-[#273238]">Net price impact</span>
+                  <strong
+                    className={`tabular-nums ${
+                      (report?.priceOverrides?.net ?? 0) > 0
+                        ? 'text-emerald-800'
+                        : (report?.priceOverrides?.net ?? 0) < 0
+                          ? 'text-red-700'
+                          : 'text-[#273238]'
+                    }`}
+                  >
+                    {(report?.priceOverrides?.net ?? 0) > 0
+                      ? `+${formatAmount(report?.priceOverrides?.net ?? 0)}`
+                      : formatAmount(report?.priceOverrides?.net ?? 0)}
+                  </strong>
+                </div>
+              </>
+            )}
+          </div>
           <Row label="Raw material cost consumed (live)" value={formatAmount(report?.consumedCost ?? 0)} valueClass="text-red-700" />
           <div className={`flex justify-between text-xs font-bold pt-1 ${(report?.grossProfit ?? 0) >= 0 ? 'text-emerald-800' : 'text-red-700'}`}>
             <span>Gross profit / (loss)</span>

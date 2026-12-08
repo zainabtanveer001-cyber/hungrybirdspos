@@ -1,11 +1,18 @@
 import { useId, useState } from 'react';
-import { Minus, Plus, Trash2, Pause, Printer, UtensilsCrossed, Check, SlidersHorizontal, Scale } from 'lucide-react';
+import { Minus, Plus, Trash2, Pause, Printer, UtensilsCrossed, Check, SlidersHorizontal, Scale, Tag } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import { calculateCartTotals, cartItemCount, formatWeightKg, formatWeightShort, switchDiscountMode } from '../lib/cart';
 import type { CartCharges, DiscountType } from '../lib/cart';
 import { formatDealComponentLabel, isDealLine } from '../lib/deals';
 import { formatAmount } from '../lib/format';
+import {
+  canInstantPrice,
+  computeLinePriceVariance,
+  getOriginalLinePrice,
+  hasPriceOverride,
+  summarizeCartPriceVariance,
+} from '../lib/priceOverride';
 import { CustomerPanel } from './CustomerPanel';
 import type { CartItem, CustomerInfo, OrderType, UserRole } from '../lib/db/types';
 
@@ -19,7 +26,7 @@ const TABLES = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9', 'T10', 'T1
 
 export function CartPanel({
   items, role, charges, customer, loyaltyBalance, lastAddedLineId = null, onChange, onCustomerChange,
-  onQtyChange, onRemove, onEditModifiers, onEditWeight, onClear, onCheckout, onHold, notify,
+  onQtyChange, onRemove, onEditModifiers, onEditWeight, onInstantPrice, onClear, onCheckout, onHold, notify,
 }: {
   items: CartItem[];
   role: UserRole;
@@ -33,6 +40,7 @@ export function CartPanel({
   onRemove: (id: string) => void;
   onEditModifiers?: (line: CartItem) => void;
   onEditWeight?: (line: CartItem) => void;
+  onInstantPrice?: (focusLineId?: string | null) => void;
   onClear: () => void;
   onCheckout: () => void;
   onHold: () => void;
@@ -42,6 +50,8 @@ export function CartPanel({
   const tableSelectId = useId();
   const totals = calculateCartTotals(items, charges);
   const totalUnits = cartItemCount(items);
+  const isOwner = canInstantPrice(role);
+  const priceSummary = summarizeCartPriceVariance(items);
   const { orderType, tableNumber, discountPercent, deliveryCharge } = charges;
   const discountType: DiscountType = charges.discountType ?? 'percent';
   const discountFixedAmount = Math.max(0, Number(charges.discountFixedAmount) || 0);
@@ -143,6 +153,38 @@ export function CartPanel({
                 Confirm Clear
               </button>
             </div>
+          </div>
+        )}
+
+        {isOwner && items.length > 0 && onInstantPrice && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-amber-50/80 border border-amber-200 px-3 py-1.5">
+            <div className="text-[11px] font-medium text-amber-950 flex flex-wrap items-center gap-1.5 tabular-nums">
+              <span>Owner price control</span>
+              {priceSummary.profit > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold">
+                  +{formatAmount(priceSummary.profit)} profit
+                </span>
+              )}
+              {priceSummary.loss > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">
+                  -{formatAmount(priceSummary.loss)} loss
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onInstantPrice(null)}
+              aria-label="Open Instant Price editor"
+              className="inline-flex items-center gap-1 px-2.5 min-h-8 rounded-[8px] bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition shrink-0"
+            >
+              <Tag className="w-3.5 h-3.5" aria-hidden />
+              Instant Price
+              {priceSummary.adjustedLineCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-white/25 text-[10px] font-bold tabular-nums">
+                  {priceSummary.adjustedLineCount}
+                </span>
+              )}
+            </button>
           </div>
         )}
       </div>
@@ -247,6 +289,21 @@ export function CartPanel({
                           ? `${formatWeightKg(item.weightKg!)} × ${formatAmount(item.unitRate ?? item.price)}/kg`
                           : formatAmount(item.price)}
                       </span>
+                      {isOwner && hasPriceOverride(item) && (() => {
+                        const v = computeLinePriceVariance(item, false);
+                        return (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              v.profit > 0
+                                ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                                : 'bg-red-50 border border-red-200 text-red-700'
+                            }`}
+                          >
+                            Was {formatAmount(getOriginalLinePrice(item))} ·{' '}
+                            {v.profit > 0 ? `+${formatAmount(v.profit)} profit` : `-${formatAmount(v.loss)} loss`}
+                          </span>
+                        );
+                      })()}
                       {justAdded && (
                         <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded-full">
                           <Check className="w-3 h-3" aria-hidden /> Added
@@ -261,6 +318,21 @@ export function CartPanel({
                         >
                           <SlidersHorizontal className="w-3 h-3" aria-hidden />
                           {item.modifiers?.length || item.note ? 'Edit extras' : '+ Extras'}
+                        </button>
+                      )}
+                      {isOwner && onInstantPrice && (
+                        <button
+                          type="button"
+                          onClick={() => onInstantPrice(item.id)}
+                          aria-label={`Change instant price for ${item.name}`}
+                          className={`inline-flex items-center gap-1 px-2 min-h-7 rounded-[6px] text-[11px] font-semibold transition-colors ${
+                            hasPriceOverride(item)
+                              ? 'bg-amber-600 text-white hover:bg-amber-700'
+                              : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200'
+                          }`}
+                        >
+                          <Tag className="w-3 h-3" aria-hidden />
+                          Price
                         </button>
                       )}
                     </div>
@@ -422,6 +494,23 @@ export function CartPanel({
             <div className="flex justify-between items-center text-xs text-[#5b3ee0] font-medium bg-[#eff6ff] p-2 rounded-[10px] tabular-nums">
               <span>Points ({charges.loyaltyPoints}):</span>
               <span>-{formatAmount(totals.loyaltyDiscount)}</span>
+            </div>
+          )}
+
+          {isOwner && (priceSummary.profit > 0 || priceSummary.loss > 0) && (
+            <div className="space-y-1">
+              {priceSummary.profit > 0 && (
+                <div className="flex justify-between items-center text-xs text-emerald-800 font-medium bg-emerald-50 border border-emerald-200 p-2 rounded-[10px] tabular-nums">
+                  <span>Instant Price Profit (above menu):</span>
+                  <span>+{formatAmount(priceSummary.profit)}</span>
+                </div>
+              )}
+              {priceSummary.loss > 0 && (
+                <div className="flex justify-between items-center text-xs text-red-700 font-medium bg-red-50 border border-red-200 p-2 rounded-[10px] tabular-nums">
+                  <span>Instant Price Loss (below menu):</span>
+                  <span>-{formatAmount(priceSummary.loss)}</span>
+                </div>
+              )}
             </div>
           )}
         </div>

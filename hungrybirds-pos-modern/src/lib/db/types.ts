@@ -121,6 +121,14 @@ export interface CartItem {
   modifiers?: ModifierSelection[];
   note?: string;
   customPrice?: number;
+  /** Original catalog price per unit (or total for weighted lines) prior to an Owner instant-price override. */
+  originalPrice?: number;
+  /** Original per-kg selling rate prior to an Owner instant-price override on weighed lines. */
+  originalUnitRate?: number;
+  /** Optional internal reason logged when Owner overrides price (never printed on customer receipts). */
+  priceOverrideNote?: string;
+  /** Username of the Owner who applied an instant-price override. */
+  priceOverrideBy?: string;
   /** True when this cart/sale line is a pre-configured Deal / Combo (excluded from bill-wide % discounts). */
   isDeal?: boolean;
   /** Snapshot of deal components at order time for receipt/KOT/KDS breakdown and deleted-dish fallback. */

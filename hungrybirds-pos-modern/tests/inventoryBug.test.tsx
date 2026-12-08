@@ -50,6 +50,7 @@ describe('Recipe-only shift consumption UI (ShiftSummaryModal & InventoryModal)'
       discountsByStaff: [],
       totalDiscounts: 0,
       discountedOrderCount: 0,
+      priceOverrides: { profit: 0, loss: 0, net: 0, adjustedLineCount: 0, adjustedOrderCount: 0 },
       ingredients: [
         {
           inventoryId: 'inv_gas',

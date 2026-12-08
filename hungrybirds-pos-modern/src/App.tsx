@@ -34,7 +34,9 @@ import { Sidebar } from './components/Sidebar';
 import { MenuGrid } from './components/MenuGrid';
 import { CartPanel } from './components/CartPanel';
 import { PaymentModal } from './components/PaymentModal';
+import { InstantPriceModal } from './components/InstantPriceModal';
 import { ModifierModal } from './components/ModifierModal';
+import type { PriceOverrideSummary } from './lib/priceOverride';
 import { VariantPickerModal } from './components/VariantPickerModal';
 import { WeightModal } from './components/WeightModal';
 import { HeldOrdersModal } from './components/HeldOrdersModal';
@@ -95,6 +97,7 @@ function App() {
   const modifierLibrary = useLive(() => getModifierLibrary(), []) ?? [];
   const menuItems = useLive(() => db.menu.toArray(), []) ?? [];
   const [paying, setPaying] = useState(false);
+  const [instantPriceFocusId, setInstantPriceFocusId] = useState<string | null | undefined>(undefined);
   const [navOpen, setNavOpen] = useState(false);
   const [heldOpen, setHeldOpen] = useState(false);
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
@@ -286,6 +289,7 @@ function App() {
     setCustomer({});
     setLoyaltyBalance(0);
     setActiveOnlineOrder(null);
+    setInstantPriceFocusId(undefined);
   }, []);
 
   const decrementMenuItem = useCallback((item: MenuItem) => {
@@ -651,6 +655,8 @@ function App() {
                 onQtyChange={(id, qty) => setCart((c) => setQty(c, id, qty))}
                 onRemove={(id) => setCart((c) => c.filter((i) => i.id !== id))}
                 onEditModifiers={editCartLineModifiers}
+                onEditWeight={editCartLineWeight}
+                onInstantPrice={session.role === 'OWNER' ? (lineId) => setInstantPriceFocusId(lineId ?? null) : undefined}
                 onClear={clearCart}
                 onHold={hold}
                 onCheckout={() => void startCheckout()}
@@ -733,6 +739,7 @@ function App() {
               onRemove={(id) => setCart((c) => c.filter((i) => i.id !== id))}
               onEditModifiers={editCartLineModifiers}
               onEditWeight={editCartLineWeight}
+              onInstantPrice={session.role === 'OWNER' ? (lineId) => setInstantPriceFocusId(lineId ?? null) : undefined}
               onClear={clearCart}
               onHold={hold}
               onCheckout={() => void startCheckout()}
@@ -787,6 +794,33 @@ function App() {
           total={totals.grandTotal}
           onCancel={() => setPaying(false)}
           onConfirm={complete}
+        />
+      )}
+
+      {instantPriceFocusId !== undefined && session.role === 'OWNER' && cart.length > 0 && (
+        <InstantPriceModal
+          items={cart}
+          focusLineId={instantPriceFocusId}
+          username={session.username}
+          onClose={() => setInstantPriceFocusId(undefined)}
+          onApply={(nextItems, summary: PriceOverrideSummary, overrideNote: string) => {
+            setCart(nextItems);
+            setInstantPriceFocusId(undefined);
+            const parts: string[] = [];
+            if (summary.profit > 0) parts.push(`+${formatAmount(summary.profit)} profit`);
+            if (summary.loss > 0) parts.push(`-${formatAmount(summary.loss)} loss`);
+            const varianceText = parts.length ? parts.join(', ') : 'Reset to original prices';
+            const auditDetails =
+              summary.adjustedLineCount > 0
+                ? `Updated ${summary.adjustedLineCount} cart item(s): ${varianceText}${overrideNote ? ` (${overrideNote})` : ''}`
+                : 'Reset cart instant prices to original catalog values';
+            void logAudit('INSTANT_PRICE_UPDATED', auditDetails, session.username);
+            notify(
+              summary.adjustedLineCount > 0
+                ? `Instant prices applied (${varianceText}).`
+                : 'Restored original menu prices on cart.',
+            );
+          }}
         />
       )}
 

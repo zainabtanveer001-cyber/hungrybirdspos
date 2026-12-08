@@ -5,6 +5,8 @@ import type { CategorySalesRow } from './categoryAnalytics';
 import { collectLineIngredientRequirements } from './deals';
 import { clearShiftStockDeltas } from './inventory';
 import { collectModifierIngredientUsage } from './modifiers';
+import { summarizeSalesPriceOverrides } from './priceOverride';
+import type { PriceOverrideSummary } from './priceOverride';
 import { isApproved } from './suppliers';
 import type { Expense, InventoryItem, MenuItem, Recipe, Sale } from './db/types';
 
@@ -382,6 +384,7 @@ export interface ShiftReport {
   discountsByStaff: Array<{ user: string; amount: number }>;
   totalDiscounts: number;
   discountedOrderCount: number;
+  priceOverrides: PriceOverrideSummary;
   ingredients: IngredientUsage[];
   consumedCost: number;
   grossProfit: number;
@@ -454,6 +457,7 @@ export async function buildShiftReport(): Promise<ShiftReport> {
 
   const menuById = new Map(menu.map((m) => [m.id, m]));
   const { ingredients, consumedCost } = computeShiftUsage(shiftSales, recipes, inventory, {}, menuById);
+  const priceOverrides = summarizeSalesPriceOverrides(shiftSales);
   const shiftExpenses = expenses
     .filter((e: Expense) => isApproved(e) && new Date(e.timestamp).getTime() >= from)
     .reduce((total, e) => total + (Number(e.amount) || 0), 0);
@@ -481,6 +485,7 @@ export async function buildShiftReport(): Promise<ShiftReport> {
     discountsByStaff: [...staffDiscounts].map(([user, amount]) => ({ user, amount })),
     totalDiscounts,
     discountedOrderCount,
+    priceOverrides,
     ingredients,
     consumedCost,
     grossProfit,

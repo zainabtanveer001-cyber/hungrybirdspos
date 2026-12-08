@@ -8,6 +8,8 @@ import {
   resolveLineCategory,
 } from './categoryAnalytics';
 import type { CategorySalesRow, SaleCategoryShare } from './categoryAnalytics';
+import { summarizeSalesPriceOverrides } from './priceOverride';
+import type { PriceOverrideSummary } from './priceOverride';
 import type { Expense, Sale } from './db/types';
 
 export type { CategorySalesRow, SaleCategoryShare };
@@ -237,6 +239,7 @@ export interface PnlReport {
   expenses: number;
   net: number;
   orderCount: number;
+  priceOverrides: PriceOverrideSummary;
 }
 
 export function parseLocalDateBoundary(dateStr: string, endOfDay = false): number {
@@ -286,6 +289,7 @@ export async function getPnl(startDate: string, endDate: string): Promise<PnlRep
     .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
   const grossProfit = totalSales - cogs;
+  const priceOverrides = summarizeSalesPriceOverrides(inRange);
   return {
     sales: totalSales,
     cogs,
@@ -293,5 +297,6 @@ export async function getPnl(startDate: string, endDate: string): Promise<PnlRep
     expenses: totalExpenses,
     net: grossProfit - totalExpenses,
     orderCount: inRange.length,
+    priceOverrides,
   };
 }

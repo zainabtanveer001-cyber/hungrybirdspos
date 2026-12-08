@@ -87,6 +87,53 @@ export function ProfitLossModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
+        <div className="rounded-2xl border border-[#e0edff] bg-[#f8fafd] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-xs font-bold uppercase tracking-wide text-[#273238]">
+              Instant Price Profit &amp; Loss
+            </h3>
+            <span className="text-xs text-[#526066] tabular-nums">
+              {report?.priceOverrides?.adjustedLineCount ?? 0}{' '}
+              {(report?.priceOverrides?.adjustedLineCount ?? 0) === 1 ? 'item' : 'items'} across{' '}
+              {report?.priceOverrides?.adjustedOrderCount ?? 0}{' '}
+              {(report?.priceOverrides?.adjustedOrderCount ?? 0) === 1 ? 'order' : 'orders'}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+              <p className="text-[11px] font-semibold text-emerald-800">Price Profit (above menu)</p>
+              <p className="font-display text-base font-bold text-emerald-900 tabular-nums mt-0.5">
+                +{formatAmount(report?.priceOverrides?.profit ?? 0)}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-red-50 border border-red-200">
+              <p className="text-[11px] font-semibold text-red-800">Price Loss (below menu)</p>
+              <p className="font-display text-base font-bold text-red-700 tabular-nums mt-0.5">
+                -{formatAmount(report?.priceOverrides?.loss ?? 0)}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white border border-[#e0edff]">
+              <p className="text-[11px] font-semibold text-[#526066]">Net Price Variance</p>
+              <p
+                className={`font-display text-base font-bold tabular-nums mt-0.5 ${
+                  (report?.priceOverrides?.net ?? 0) > 0
+                    ? 'text-emerald-800'
+                    : (report?.priceOverrides?.net ?? 0) < 0
+                      ? 'text-red-700'
+                      : 'text-[#000000]'
+                }`}
+              >
+                {(report?.priceOverrides?.net ?? 0) > 0
+                  ? `+${formatAmount(report?.priceOverrides?.net ?? 0)}`
+                  : formatAmount(report?.priceOverrides?.net ?? 0)}
+              </p>
+            </div>
+          </div>
+          <p className="text-[11px] text-[#526066]">
+            Already reflected in Sales and Net Profit above (tracked separately without double-counting).
+          </p>
+        </div>
+
         <p className="text-xs text-[#526066] leading-relaxed">
           Ingredient costs for the active shift update live on the go whenever you update inventory unit costs
           or reduce stock, and lock automatically when the shift is closed.
