@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 39 (POS-Only `★ Favorites` Category)
+- **Current Phase:** Phase 3 Complete — Slice 40 (Owner-Only Instant Cart Price & Profit/Loss Attribution)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-08
 
@@ -116,9 +116,14 @@
   - **POS-Only Persistence & Multi-Device Sync (`src/lib/favorites.ts`, `src/lib/sync.ts`):** Added `POS_FAVORITES_SETTING_KEY` (`posFavoriteCards`) to `SYNCED_SETTING_KEYS` so favorites sync across all POS devices via `tableOrders/setting_posFavoriteCards` (`allow read, write: if isStaff()` in `firestore.rules`) without writing anything to public `/categories` or `/menu` (invisible on the customer website and neutral to category reports). Implemented `cardFavoriteKey()`, `parseFavoriteKeys()`, `resolveFavoriteEntries()`, `toggleFavoriteKey()`, `moveFavoriteKey()`, `pruneFavoriteKeys()`, `canManageFavorites()`, and `saveFavoriteKeys()`.
   - **POS Menu Grid & Custom Reorder Modal (`src/components/MenuGrid.tsx`, `src/components/FavoritesManagerModal.tsx`, `src/App.tsx`):** Added `★ Favorites` as the first category tab (opens by default when populated, falls back to `All Items` when empty, while menu search continues searching the full menu); added `Edit Favorites` card quick-star mode and `Manage & Reorder` modal (`FavoritesManagerModal` with category/search filters and Up/Down custom ordering), gated strictly to `OWNER` and `MANAGER` roles while `CASHIER` and `WAITER` see and use the curated tab cleanly; pinned bound variant cards as whole cards (`group:<variantGroupId>`).
   - Added 7 unit and SSR tests across `tests/favorites.test.ts` (4) and `tests/favoritesUi.test.tsx` (3).
+- **Slice 40 — Owner-Only Instant Cart Price Change with Profit & Loss Variance Tracking:**
+  - **Instant Price Engine & Cart Model (`src/lib/db/types.ts`, `src/lib/priceOverride.ts`, `src/lib/cart.ts`):** Extended `CartItem` with `originalPrice`, `originalUnitRate`, `priceOverrideNote`, and `priceOverrideBy`; added `canInstantPrice()` (`OWNER` only), `applyLinePriceOverride()`, `applyInstantPrices()`, `resetLinePrice()`, `computeLinePriceVariance()`, `summarizeCartPriceVariance()`, and `summarizeSalesPriceOverrides()` (scaling multi-qty items, syncing weighted `unitRate`, allowing `Rs 0` free comps, clearing stale override metadata on Reset or re-weigh, and excluding refunded units from historical attribution).
+  - **Dedicated Cart Controls & Clean Receipts (`src/components/InstantPriceModal.tsx`, `src/components/CartPanel.tsx`, `src/App.tsx`):** Added an Owner-only **`Instant Price`** bar button in `CartPanel` plus per-row **`Price`** buttons and live `Was Rs ... · +Profit / -Loss` badges (completely hidden for Manager, Cashier & Waiter); wired `InstantPriceModal` on both mobile and desktop carts with `INSTANT_PRICE_UPDATED` audit logging while keeping saved Menu/Website catalog prices and customer HTML/ESC-POS/WhatsApp receipts completely clean (no internal profit/loss or note leakage).
+  - **Profit & Loss + Shift Summary Attribution (`src/lib/analytics.ts`, `src/components/ProfitLossModal.tsx`, `src/lib/shift.ts`, `src/components/ShiftSummaryModal.tsx`):** Added dedicated `Instant Price Profit & Loss` cards showing `Price Profit (+above menu)`, `Price Loss (-below menu)`, `Net Price Variance`, and adjusted item/order counts without double-counting actual cash revenue or net profit.
+  - Added 7 unit & SSR regression tests across `tests/priceOverride.test.ts` (4) and `tests/priceOverrideUi.test.tsx` (3).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **30 passed (30)** test files, **196 passed (196)** tests.
+- `cd hungrybirds-pos-modern && npm test` → **32 passed (32)** test files, **203 passed (203)** tests.
 - `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, no `.map` file exposed).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `17` pre-existing warnings on 110 files).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests; `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings).
@@ -134,7 +139,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 196 Vitest unit & regression tests
+npm test          # Run 203 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
