@@ -2,10 +2,12 @@ import { useState } from 'react';
 import { signIn } from '../lib/auth';
 import { bootstrapOwnerAccount } from '../lib/staffAccounts';
 import type { User } from '../lib/db/types';
+import { PasswordInput } from './PasswordInput';
 
 export function LoginScreen({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
@@ -64,15 +66,16 @@ export function LoginScreen({ onSignedIn }: { onSignedIn: (user: User) => void }
             <label htmlFor="loginPassword" className="block text-xs font-medium text-[#273238] mb-1.5">
               Password
             </label>
-            <input
+            <PasswordInput
               id="loginPassword"
-              type="password"
               required
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="border border-[#788991] px-3.5 py-2.5 h-11 rounded-[10px] w-full text-sm text-[#000000] placeholder:text-[#616f75] bg-white focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0] transition-all"
+              visible={showPassword}
+              onToggleVisible={() => setShowPassword((prev) => !prev)}
+              className="border border-[#788991] pl-3.5 py-2.5 h-11 rounded-[10px] w-full text-sm text-[#000000] placeholder:text-[#616f75] bg-white focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0] transition-all"
             />
           </div>
 
@@ -125,6 +128,7 @@ function OwnerSetupModal({ onClose, onDone }: {
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -190,7 +194,18 @@ function OwnerSetupModal({ onClose, onDone }: {
           <label htmlFor="setupPassword" className="block text-xs font-medium text-[#273238] mb-1">
             Password (min 6 characters)
           </label>
-          <input id="setupPassword" type="password" required minLength={6} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" className={field} />
+          <PasswordInput
+            id="setupPassword"
+            required
+            minLength={6}
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="At least 6 characters"
+            visible={showPassword}
+            onToggleVisible={() => setShowPassword((prev) => !prev)}
+            className="border border-[#788991] pl-3 py-2 h-10 rounded-[10px] w-full text-sm text-[#000000] placeholder:text-[#616f75] bg-white focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0]"
+          />
         </div>
         {error && (
           <p role="alert" className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-[10px] px-3 py-2">

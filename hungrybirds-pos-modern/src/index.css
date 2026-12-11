@@ -133,6 +133,12 @@ a {
   display: none;
 }
 
+/* Hide Edge/IE built-in password reveal icon when a custom toggle button is rendered */
+.password-input-no-native-reveal::-ms-reveal,
+.password-input-no-native-reveal::-ms-clear {
+  display: none;
+}
+
 /* Modal Overlay & Dialog System */
 [data-modal] {
   background: rgba(0, 5, 36, 0.55) !important;
