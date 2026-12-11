@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 45 (Independent Per-Variant Photos for Grouped Menu Items)
+- **Current Phase:** Phase 3 Complete — Slice 46 (Always-Visible Pinned Order Type Toggle in Cart Header)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-12
 
@@ -145,10 +145,13 @@
   - **Admin Settings & Variant Editor Controls (`src/components/VariantGroupEditor.tsx`, `src/components/AdminSettingsModal.tsx`):** Added per-variant compressed photo upload (`<label>`-wrapped `<input type="file">`), URL input, preview thumbnail, and single-variant `Remove` inside `MultiVariantDishFields`; updated `startEditGroup()` to load every variant's own photo into its row (only populating the top Default / Bulk Photo field when all variants share one identical photo); updated top upload to fill only photo-less rows and added explicit `"Apply to all variants"`; added per-item mini thumbnails in `BindExistingItemsSection` and the saved menu summary list.
   - **POS Counter Collage & Picker Thumbnails (`src/components/MenuGrid.tsx`, `src/components/VariantPickerModal.tsx`):** Rendered each variant's own `40×40` thumbnail in `VariantPickerModal` and a `2×2` mini-collage on collapsed `MenuGrid` group cards when variants have `2–4` distinct photos (keeping a single photo when shared).
   - Expanded tests in `tests/variants.test.ts` (+1 comprehensive unit test) and `tests/variantsUi.test.tsx` (+2 SSR UI tests).
+- **Slice 46 — Always-Visible Pinned Order Type Toggle in Cart Header:**
+  - Stacked the `Dine In | Takeaway | Delivery` segmented toggle (`CartPanel.tsx`) onto its own full-width 3-equal-column row inside the `shrink-0` cart header (`flex-col gap-2.5` + `grid-cols-3 w-full`, keeping `Current Order`, item pill, and `Clear` cleanly on the top row) so `Delivery` is never clipped off the right edge of the desktop cart sidebar.
+  - Added a regression test in `tests/cartPanel.test.tsx` asserting the full-width 3-column row inside the pinned header.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **40 passed (40)** test files, **235 passed (235)** tests (`11.87s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2018 modules transformed.`, built in `2.28s`).
+- `cd hungrybirds-pos-modern && npm test` → **40 passed (40)** test files, **236 passed (236)** tests (`8.24s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2018 modules transformed.`, built in `1.50s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `132` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
@@ -164,7 +167,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 235 Vitest unit & regression tests
+npm test          # Run 236 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173

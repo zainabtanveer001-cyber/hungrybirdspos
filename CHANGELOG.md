@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-12] Always-Visible Pinned Order Type Toggle in Cart Header (Slice 46)
+- **Full-Width Pinned Order Type Row (`src/components/CartPanel.tsx`, `tests/cartPanel.test.tsx`):** Stacked the `Dine In` / `Takeaway` / `Delivery` segmented control onto its own full-width `grid-cols-3` row below `Current Order` and `Clear` inside the pinned (`shrink-0`) cart header so all three options stay completely visible on desktop, tablet, and mobile sidebars without clipping.
+
 ## [2026-12-12] Independent Per-Variant Photos for Grouped Menu Items (Slice 45)
 - **Independent Per-Item Photos on Bind, Save & Edit (`src/lib/menu.ts`, `src/lib/variants.ts`, `src/components/AdminSettingsModal.tsx`, `src/components/VariantGroupEditor.tsx`):** Stopped `saveVariantGroup()` and `startEditGroup()` from overwriting all grouped menu items with one shared `imageUrl`, fixed `bindExistingMenuItems()` to keep each item's own existing photo first, added per-variant compressed photo upload/URL/remove controls inside `MultiVariantDishFields`, added optional bulk fill (`"Apply to all variants"`) for photo-less or uniform groups, and kept the customer website (`hungrybirdswebsite`) rendering each item's own distinct photo.
 - **POS Collage & Variant Thumbnails (`src/components/MenuGrid.tsx`, `src/components/VariantPickerModal.tsx`):** Added `getDistinctVariantImages()` to display a clean 2–4 image mini-collage on grouped POS cards when variants have different photos, and showed individual variant thumbnails inside `VariantPickerModal`, `BindExistingItemsSection`, and the Admin saved menu list.
