@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Check, Layers, Minus, Plus, Search, SlidersHorizontal, Star, Tag, X } from 'lucide-react';
+import { Check, Layers, Minus, Plus, SlidersHorizontal, Star, Tag } from 'lucide-react';
 import { db } from '../lib/db';
 import { formatDealSummary } from '../lib/deals';
 import {
@@ -25,6 +25,7 @@ import { isPosCategory } from '../lib/websiteCatalog';
 import type { Category, MenuItem, UserRole } from '../lib/db/types';
 import { FavoritesManagerModal } from './FavoritesManagerModal';
 import { HorizontalDragScroll } from './HorizontalDragScroll';
+import { MenuSearchBar } from './MenuSearchBar';
 
 const ALL = 'ALL';
 const FAVORITES = 'POS_FAVORITES';
@@ -145,30 +146,7 @@ export function MenuGrid({
 
   return (
     <div className="space-y-4">
-      <div className="bg-white p-4 rounded-2xl border border-[#e0edff]">
-        <div className="relative">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#526066]" aria-hidden />
-          <input
-            id="posMenuSearchInput"
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search menu items... (Press / to focus)"
-            aria-label="Search menu items"
-            className="w-full pl-10 pr-10 h-10 text-sm text-[#000000] placeholder:text-[#616f75] border border-[#788991] rounded-[10px] bg-white focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0] transition-all"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch('')}
-              aria-label="Clear menu search"
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-[8px] flex items-center justify-center text-[#526066] hover:bg-[#eff6ff] hover:text-[#2941e0] transition-colors"
-            >
-              <X className="w-4 h-4" aria-hidden />
-            </button>
-          )}
-        </div>
-      </div>
+      <MenuSearchBar value={search} onChange={setSearch} />
 
       <div className="bg-white p-4 rounded-2xl border border-[#e0edff]">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
