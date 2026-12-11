@@ -128,4 +128,37 @@ describe('CartPanel layout for loaded website delivery orders', () => {
     expect(html).not.toContain('(0%)');
     expect(html).toContain('Deals excluded');
   });
+
+  it('keeps Dine In, Takeaway, and Delivery on their own full-width pinned header row without clipping beside Clear', () => {
+    const html = renderToStaticMarkup(
+      <CartPanel
+        items={WEBSITE_ITEMS}
+        role="OWNER"
+        charges={{ ...DELIVERY_CHARGES, orderType: 'DINE_IN', deliveryCharge: 0 }}
+        customer={{}}
+        loyaltyBalance={0}
+        onChange={NOOP}
+        onCustomerChange={NOOP}
+        onQtyChange={NOOP}
+        onRemove={NOOP}
+        onClear={NOOP}
+        onCheckout={NOOP}
+        onHold={NOOP}
+        notify={NOOP}
+      />,
+    );
+
+    const headerEnd = html.indexOf('flex-1 min-h-0 lg:overflow-y-auto');
+    expect(headerEnd).toBeGreaterThan(-1);
+    const headerHtml = html.slice(0, headerEnd);
+
+    expect(headerHtml).toContain('Current Order');
+    expect(headerHtml).toContain('aria-label="Clear cart"');
+    expect(headerHtml).toContain('role="group" aria-label="Order type" class="grid grid-cols-3 w-full');
+    expect(headerHtml).not.toContain('sm:w-auto sm:flex');
+    expect(headerHtml).not.toContain('sm:flex-row');
+    expect(headerHtml).toContain('Dine In');
+    expect(headerHtml).toContain('Takeaway');
+    expect(headerHtml).toContain('Delivery');
+  });
 });

@@ -70,13 +70,13 @@ export function CartPanel({
   return (
     <div className="bg-white rounded-2xl border border-[#e0edff] flex flex-col lg:max-h-[calc(100vh-5.75rem)] lg:overflow-hidden">
       <div className="px-4 pt-4 sm:px-5 sm:pt-4 pb-3 border-b border-[#e0edff] shrink-0">
-        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
-          <div className="flex items-center justify-between sm:justify-start gap-2">
-            <div className="flex items-center gap-2">
-              <h3 className="font-display text-lg font-medium text-[#000000]">Current Order</h3>
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h3 className="font-display text-lg font-medium text-[#000000] whitespace-nowrap">Current Order</h3>
               {totalUnits > 0 && (
                 <span
-                  className={`px-2.5 py-0.5 rounded-[88px] text-xs font-semibold tabular-nums transition-colors ${
+                  className={`px-2.5 py-0.5 rounded-[88px] text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 transition-colors ${
                     lastAddedLineId
                       ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-700/40 animate-cart-pop'
                       : 'bg-[#eff6ff] text-[#2941e0]'
@@ -100,7 +100,7 @@ export function CartPanel({
           <div
             role="group"
             aria-label="Order type"
-            className="grid grid-cols-3 w-full sm:w-auto sm:flex bg-[#eff6ff] p-1 rounded-[10px] border border-[#e0edff] text-xs font-medium gap-1"
+            className="grid grid-cols-3 w-full bg-[#eff6ff] p-1 rounded-[10px] border border-[#e0edff] text-xs font-medium gap-1"
           >
             {ORDER_TYPES.map((t) => (
               <button
@@ -114,7 +114,7 @@ export function CartPanel({
                   })
                 }
                 aria-pressed={orderType === t.value}
-                className={`px-2 sm:px-3 py-1.5 min-h-9 rounded-[8px] whitespace-nowrap transition-all duration-150 ${
+                className={`w-full px-2 py-1.5 min-h-9 rounded-[8px] whitespace-nowrap text-center transition-all duration-150 ${
                   orderType === t.value
                     ? 'bg-[#2941e0] text-white font-medium'
                     : 'text-[#273238] hover:bg-white hover:text-[#2941e0]'
