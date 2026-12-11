@@ -161,4 +161,49 @@ describe('CartPanel layout for loaded website delivery orders', () => {
     expect(headerHtml).toContain('Takeaway');
     expect(headerHtml).toContain('Delivery');
   });
+
+  it('renders an inline numeric quantity box between - and + for regular items while keeping weighted item weight chip', () => {
+    const weightedItem: CartItem = {
+      id: 'fish-1',
+      menuItemId: 'fish-1',
+      name: 'Grilled Fish (1.5 kg)',
+      price: 2700,
+      qty: 1,
+      weightKg: 1.5,
+      unitRate: 1800,
+    };
+
+    const html = renderToStaticMarkup(
+      <CartPanel
+        items={[WEBSITE_ITEMS[0], weightedItem]}
+        role="CASHIER"
+        charges={{ ...DELIVERY_CHARGES, orderType: 'DINE_IN', deliveryCharge: 0 }}
+        customer={{}}
+        loyaltyBalance={0}
+        onChange={NOOP}
+        onCustomerChange={NOOP}
+        onQtyChange={NOOP}
+        onRemove={NOOP}
+        onClear={NOOP}
+        onCheckout={NOOP}
+        onHold={NOOP}
+        notify={NOOP}
+      />,
+    );
+
+    const decPos = html.indexOf('aria-label="Decrease Crispy Zinger Burger"');
+    const inputPos = html.indexOf('aria-label="Quantity for Crispy Zinger Burger"');
+    const incPos = html.indexOf('aria-label="Increase Crispy Zinger Burger"');
+    expect(decPos).toBeGreaterThan(-1);
+    expect(inputPos).toBeGreaterThan(decPos);
+    expect(incPos).toBeGreaterThan(inputPos);
+
+    const betweenBtns = html.slice(decPos, incPos);
+    expect(betweenBtns).toContain('type="text"');
+    expect(betweenBtns.toLowerCase()).toContain('inputmode="numeric"');
+    expect(betweenBtns).toContain('pattern="[0-9]*"');
+    expect(betweenBtns).toContain('value="2"');
+    expect(html).toContain('aria-label="Edit weight for Grilled Fish (1.5 kg)"');
+    expect(html).not.toContain('aria-label="Quantity for Grilled Fish (1.5 kg)"');
+  });
 });

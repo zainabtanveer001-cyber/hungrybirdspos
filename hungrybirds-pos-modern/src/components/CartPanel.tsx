@@ -1,8 +1,17 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Minus, Plus, Trash2, Pause, Printer, UtensilsCrossed, Check, SlidersHorizontal, Scale, Tag } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
-import { calculateCartTotals, cartItemCount, formatWeightKg, formatWeightShort, switchDiscountMode } from '../lib/cart';
+import {
+  calculateCartTotals,
+  cartItemCount,
+  formatWeightKg,
+  formatWeightShort,
+  parseLiveQuickQty,
+  parseQuickQtyInput,
+  sanitizeQuickQtyDigits,
+  switchDiscountMode,
+} from '../lib/cart';
 import type { CartCharges, DiscountType } from '../lib/cart';
 import { formatDealComponentLabel, isDealLine } from '../lib/deals';
 import { formatAmount } from '../lib/format';
@@ -359,7 +368,11 @@ export function CartPanel({
                         >
                           <Minus className="w-4 h-4" aria-hidden />
                         </button>
-                        <span className="font-semibold min-w-6 text-center text-sm tabular-nums text-[#000000]">{item.qty}</span>
+                        <CartQtyInput
+                          itemName={item.name}
+                          qty={item.qty}
+                          onCommit={(nextQty) => onQtyChange(item.id, nextQty)}
+                        />
                         <button
                           type="button"
                           onClick={() => onQtyChange(item.id, item.qty + 1)}
@@ -550,5 +563,76 @@ export function CartPanel({
         </div>
       </div>
     </div>
+  );
+}
+
+function CartQtyInput({
+  itemName,
+  qty,
+  onCommit,
+}: {
+  itemName: string;
+  qty: number;
+  onCommit: (nextQty: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const initialQtyRef = useRef(qty);
+  const revertingRef = useRef(false);
+
+  const displayValue = draft ?? String(qty);
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      value={displayValue}
+      aria-label={`Quantity for ${itemName}`}
+      title="Type quantity (1–999)"
+      onFocus={(e) => {
+        revertingRef.current = false;
+        initialQtyRef.current = qty;
+        setDraft(String(qty));
+        e.currentTarget.select();
+      }}
+      onChange={(e) => {
+        const digits = sanitizeQuickQtyDigits(e.target.value);
+        setDraft(digits);
+        const live = parseLiveQuickQty(digits);
+        if (live !== null && live !== qty) {
+          onCommit(live);
+        }
+      }}
+      onBlur={() => {
+        if (revertingRef.current) {
+          revertingRef.current = false;
+          setDraft(null);
+          return;
+        }
+        if (draft !== null) {
+          const finalQty = parseQuickQtyInput(draft, initialQtyRef.current);
+          if (finalQty !== qty) onCommit(finalQty);
+        }
+        setDraft(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const finalQty = parseQuickQtyInput(draft ?? String(qty), initialQtyRef.current);
+          if (finalQty !== qty) onCommit(finalQty);
+          setDraft(null);
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          revertingRef.current = true;
+          if (initialQtyRef.current !== qty) {
+            onCommit(initialQtyRef.current);
+          }
+          setDraft(null);
+          e.currentTarget.blur();
+        }
+      }}
+      className="w-11 h-9 rounded-[8px] border border-[#788991] bg-white text-center font-semibold text-sm tabular-nums text-[#000000] focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0]"
+    />
   );
 }

@@ -10,10 +10,14 @@ import {
   decrementByMenuId,
   formatWeightKg,
   formatWeightShort,
+  MAX_CART_LINE_QTY,
+  parseLiveQuickQty,
+  parseQuickQtyInput,
   parseWeightInput,
   recipeMultiplierForLine,
   replaceCartLineModifiers,
   restoreDiscountFields,
+  sanitizeQuickQtyDigits,
   setQty,
   storedDiscountPercent,
   switchDiscountMode,
@@ -229,5 +233,26 @@ describe('weight-based menu item helpers (per kg)', () => {
     expect(reweighed[0]).toMatchObject({ weightKg: 2, unitRate: 1800, price: 3700 });
     expect(recipeMultiplierForLine(reweighed[0])).toBe(2);
     expect(recipeMultiplierForLine({ ...reweighed[0], refundedQty: 1 }, true)).toBe(0);
+  });
+
+  it('sanitizes, live-parses, and clamps quick cart quantities with minimum 1 (never deletes item)', () => {
+    expect(MAX_CART_LINE_QTY).toBe(999);
+    expect(sanitizeQuickQtyDigits('-12a.5b')).toBe('125');
+    expect(sanitizeQuickQtyDigits('12345')).toBe('123');
+
+    expect(parseLiveQuickQty('15')).toBe(15);
+    expect(parseLiveQuickQty('05')).toBe(5);
+    expect(parseLiveQuickQty('')).toBeNull();
+    expect(parseLiveQuickQty('0')).toBeNull();
+    expect(parseLiveQuickQty('000')).toBeNull();
+    expect(parseLiveQuickQty('500', 50)).toBe(50);
+
+    expect(parseQuickQtyInput('12', 2)).toBe(12);
+    expect(parseQuickQtyInput('0', 4)).toBe(1);
+    expect(parseQuickQtyInput('000', 4)).toBe(1);
+    expect(parseQuickQtyInput('', 4)).toBe(4);
+    expect(parseQuickQtyInput('', 0)).toBe(1);
+    expect(parseQuickQtyInput('999', 2)).toBe(999);
+    expect(parseQuickQtyInput('999', 2, 100)).toBe(100);
   });
 });

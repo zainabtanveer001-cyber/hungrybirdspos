@@ -124,9 +124,50 @@ export function addToCart(items: CartItem[], item: CartItem): CartItem[] {
   return [...items, item];
 }
 
+export const MAX_CART_LINE_QTY = 999;
+
 export function setQty(items: CartItem[], id: string, qty: number): CartItem[] {
   if (qty <= 0) return items.filter((i) => i.id !== id);
   return items.map((i) => (i.id === id ? { ...i, qty } : i));
+}
+
+/** Strips non-digit characters and caps to 3 digits (`0`..`999`) for fast cart quantity entry. */
+export function sanitizeQuickQtyDigits(raw: string): string {
+  return String(raw ?? '').replace(/\D/g, '').slice(0, 3);
+}
+
+/**
+ * Parses a live in-progress quick quantity input.
+ * Returns a valid integer in `[1, maxQty]` when ready to apply live, or `null` when empty / `"0"`
+ * (waiting for blur or Enter so Backspace/typing doesn't snap back mid-keystroke).
+ */
+export function parseLiveQuickQty(raw: string, maxQty: number = MAX_CART_LINE_QTY): number | null {
+  const safeMax = Math.max(1, Math.floor(Number(maxQty) || MAX_CART_LINE_QTY));
+  const digits = sanitizeQuickQtyDigits(raw);
+  if (!digits) return null;
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return null;
+  return Math.min(safeMax, parsed);
+}
+
+/**
+ * Finalizes a quick quantity input on blur or Enter:
+ * - blank input restores `fallbackQty` (clamped to `[1, maxQty]`)
+ * - `0` clamps strictly to `1` (never removes the cart item)
+ * - values above `maxQty` clamp to `maxQty`.
+ */
+export function parseQuickQtyInput(
+  raw: string,
+  fallbackQty: number,
+  maxQty: number = MAX_CART_LINE_QTY,
+): number {
+  const safeMax = Math.max(1, Math.floor(Number(maxQty) || MAX_CART_LINE_QTY));
+  const safeFallback = Math.min(safeMax, Math.max(1, Math.floor(Number(fallbackQty) || 1)));
+  const digits = sanitizeQuickQtyDigits(raw);
+  if (!digits) return safeFallback;
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isFinite(parsed)) return safeFallback;
+  return Math.min(safeMax, Math.max(1, parsed));
 }
 
 /**
