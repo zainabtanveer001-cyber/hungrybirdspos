@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 42 (Permanent Zero-Deletion Orders & Customers + All-Time Order # / Phone Search)
+- **Current Phase:** Phase 3 Complete — Slice 43 (POS vs. Website Menu Visibility & Separate Website Category Mapping)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-08
+- **Last Updated:** 2026-12-11
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -131,11 +131,17 @@
   - **Append-Only Cloud Sync for `customers` & `sales` + Storage Hardening (`src/lib/syncMap.ts`, `src/lib/sync.ts`, `src/lib/auth.ts`, `src/lib/backup.ts`, `firestore.rules`):** Added full append/merge-only sync for `/customers` (including local-only customer bootstrapping and zero delete hooks), removed `db.sales.delete()` from void/pull paths and disabled HTTP `DELETE /sales/...`, exported `syncFullHistory()` for full paginated backfill, enabled `navigator.storage.persist()` at startup, guarded `importBackup()` against sales/customer overwrites, and locked `/sales` and `/customers` to `allow delete: if false;` in `firestore.rules`.
   - **All-Time Search UX Across Sidebar, Orders History & Customer CRM (`src/components/Sidebar.tsx`, `src/App.tsx`, `src/components/SalesHistoryModal.tsx`, `src/components/CustomersModal.tsx`, `src/components/ClosedShiftDetailView.tsx`):** Added direct `Order history & search` navigation in `Sidebar`; added `All` / `Order #` / `Customer Phone` mode pills, cross-filter `"Show All Matching Orders"` recovery banner, matched Customer Lifetime Summary card, `VOIDED`/`EDITED` badges, and `Sync Full History` inside `SalesHistoryModal`; upgraded `CustomersModal` with `+92`/`03xx` phone matching, inline past-order search, and direct receipt `Print`/`Share`.
   - Added 6 unit & SSR regression tests across `tests/orderSearch.test.ts` (3) and `tests/orderSearchUi.test.tsx` (3), added 2 cloud sync tests in `tests/sync.test.ts`, and updated `tests/deals.test.ts` & `tests/sync.test.ts` void assertions for non-destructive archival.
+- **Slice 43 — POS vs. Website Menu Visibility & Separate Website Category Mapping (POS + Website):**
+  - **Catalog Channel Types & Website Mapping (`src/lib/db/types.ts`, `src/lib/websiteCatalog.ts`, `src/lib/menu.ts`, `src/lib/auth.ts`):** Added `CategoryChannel` (`'BOTH' | 'POS_ONLY' | 'WEBSITE_ONLY'`) on `Category` plus `showOnWebsite` and `websiteCategoryId` on `MenuItem`; implemented `getCategoryChannel()`, `isPosCategory()`, `isWebsiteCategory()`, `normalizeWebsiteCategoryOverride()`, and `resolveWebsiteVisibility()`; extended `saveCategory` (with collision-proof `newCategoryId()`), `updateCategoryChannel()`, `deleteCategory()` (clearing dangling `websiteCategoryId` references), `saveMenuItem()`, `saveDealItem()`, `saveVariantGroup()`, and 1-click `setMenuItemWebsiteVisibility()`; made `readSession()` SSR-safe when `sessionStorage` is unavailable.
+  - **POS Counter & Admin Settings Controls (`src/components/MenuGrid.tsx`, `src/components/AdminSettingsModal.tsx`, `src/components/VariantGroupEditor.tsx`, `src/components/DealMakerSection.tsx`):** Excluded `WEBSITE_ONLY` categories from POS counter tabs (`MenuGrid`) while keeping POS category accounting unchanged; added category channel selectors (`Both` / `POS Only` / `Web Only`), dish/deal `Show on Website` switches, optional `Website Category` override selectors, per-variant size `Show on Website` toggles, `Website`/`POS Only`/`Web Cat` pills, and 1-click eye-icon website visibility toggles in `AdminSettingsModal`.
+  - **Customer Website Filtering, AI Synchronization & Rules (`hungrybirdswebsite/appwebsite.js`, `hungrybirdswebsite/firestore.rules`, `hungrybirdswebsite/tests/qa.test.mjs`):** Added `buildWebsiteCatalog()` in `appwebsite.js` to filter out `showOnWebsite: false` and non-overridden `POS_ONLY` items, remap `websiteCategoryId` onto Website category tabs (including `WEBSITE_ONLY` categories), auto-hide empty categories, exclude hidden items from the Website AI Assistant (`buildLocalMenuFallback` & Gemini context), and reject hidden items inside `validFirstOrderItem()` in `hungrybirdswebsite/firestore.rules`.
+  - Added 5 unit & SSR tests in `hungrybirdspos` across `tests/websiteCatalog.test.ts` (2) and `tests/websiteCatalogUi.test.tsx` (3), and added `TC-057` in `hungrybirdswebsite/tests/qa.test.mjs`.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **36 passed (36)** test files, **219 passed (219)** tests (`8.13s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2014 modules transformed.`, built in `8.45s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `124` files).
+- `cd hungrybirds-pos-modern && npm test` → **38 passed (38)** test files, **224 passed (224)** tests (`11.57s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2015 modules transformed.`, built in `17.10s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `127` files).
+- `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -149,7 +155,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 219 Vitest unit & regression tests
+npm test          # Run 224 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
