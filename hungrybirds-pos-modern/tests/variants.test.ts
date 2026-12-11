@@ -121,11 +121,13 @@ vi.mock('../src/lib/sync', () => ({
 
 import {
   buildMenuCards,
+  getDistinctVariantImages,
   inferCommonGroupName,
   inferVariantLabel,
 } from '../src/lib/variants';
 import {
   bindExistingMenuItems,
+  resolveVariantImageUrl,
   saveVariantGroup,
   unbindVariantGroup,
   unbindVariantItem,
@@ -385,5 +387,81 @@ describe('bound multi-variant menu items and per-variant recipe deductions', () 
     await restoreInventory([orderLines[1]]);
     expect(store.inventory.get('inv_dough')?.stock).toBe(9.8);
     expect(store.inventory.get('inv_cheese')?.stock).toBe(4.9);
+  });
+
+  it('preserves and updates independent per-variant photos across bind, save, and edit without clobbering siblings', async () => {
+    expect(resolveVariantImageUrl('https://img/row.jpg', 'https://img/old.jpg', 'https://img/group.jpg')).toBe('https://img/row.jpg');
+    expect(resolveVariantImageUrl('', 'https://img/old.jpg', 'https://img/group.jpg')).toBe('');
+    expect(resolveVariantImageUrl(undefined, 'https://img/old.jpg', 'https://img/group.jpg')).toBe('https://img/old.jpg');
+    expect(resolveVariantImageUrl(undefined, '', 'https://img/group.jpg')).toBe('https://img/group.jpg');
+
+    store.menu.set('D1', { id: 'D1', categoryId: 'cat_pizza', name: 'Zinger Roll', price: 350, imageUrl: 'https://img/1.jpg' });
+    store.menu.set('D2', { id: 'D2', categoryId: 'cat_pizza', name: 'Behari Roll', price: 400, imageUrl: 'https://img/2.jpg' });
+    store.menu.set('D3', { id: 'D3', categoryId: 'cat_pizza', name: 'Malai Roll', price: 450, imageUrl: 'https://img/3.jpg' });
+    store.menu.set('D4', { id: 'D4', categoryId: 'cat_pizza', name: 'Tikka Roll', price: 420, imageUrl: 'https://img/4.jpg' });
+
+    const groupId = await bindExistingMenuItems(
+      {
+        groupName: 'Loaded Rolls',
+        categoryId: 'cat_pizza',
+        imageUrl: 'https://img/shared-fallback.jpg',
+        items: [
+          { id: 'D1', label: 'Zinger' },
+          { id: 'D2', label: 'Behari' },
+          { id: 'D3', label: 'Malai' },
+          { id: 'D4', label: 'Tikka' },
+        ],
+      },
+      'owner',
+    );
+
+    // Every existing item keeps its own distinct photo instead of being overwritten by shared input.imageUrl
+    expect(store.menu.get('D1')?.imageUrl).toBe('https://img/1.jpg');
+    expect(store.menu.get('D2')?.imageUrl).toBe('https://img/2.jpg');
+    expect(store.menu.get('D3')?.imageUrl).toBe('https://img/3.jpg');
+    expect(store.menu.get('D4')?.imageUrl).toBe('https://img/4.jpg');
+
+    // Editing the bound group: price change + single variant update + single variant clear + new variant inheriting group fallback
+    const saved = await saveVariantGroup(
+      {
+        groupId,
+        groupName: 'Loaded Rolls',
+        categoryId: 'cat_pizza',
+        imageUrl: 'https://img/shared-fallback.jpg',
+        variants: [
+          { id: 'D1', label: 'Zinger', price: 370, recipes: [] }, // undefined row.imageUrl -> keeps existing 1.jpg
+          { id: 'D2', label: 'Behari', price: 400, imageUrl: 'https://img/2-updated.jpg', recipes: [] },
+          { id: 'D3', label: 'Malai', price: 450, imageUrl: '', recipes: [] }, // explicit removal -> ''
+          { id: 'D4', label: 'Tikka', price: 420, imageUrl: 'https://img/4.jpg', recipes: [] },
+          { label: 'Arabic', price: 500, recipes: [] }, // brand-new variant with no row.imageUrl -> uses fallback
+        ],
+      },
+      'owner',
+    );
+
+    const arabicId = saved.itemIds[4];
+    expect(store.menu.get('D1')?.imageUrl).toBe('https://img/1.jpg');
+    expect(store.menu.get('D2')?.imageUrl).toBe('https://img/2-updated.jpg');
+    expect(store.menu.get('D3')?.imageUrl).toBe('');
+    expect(store.menu.get('D4')?.imageUrl).toBe('https://img/4.jpg');
+    expect(store.menu.get(arabicId)?.imageUrl).toBe('https://img/shared-fallback.jpg');
+
+    const deduped = getDistinctVariantImages(
+      [
+        store.menu.get('D1')!,
+        store.menu.get('D2')!,
+        store.menu.get('D3')!,
+        { ...store.menu.get('D4')!, id: 'DUP', imageUrl: 'https://img/1.jpg' },
+        store.menu.get('D4')!,
+        store.menu.get(arabicId)!,
+      ],
+      4,
+    );
+    expect(deduped).toEqual([
+      'https://img/1.jpg',
+      'https://img/2-updated.jpg',
+      'https://img/4.jpg',
+      'https://img/shared-fallback.jpg',
+    ]);
   });
 });

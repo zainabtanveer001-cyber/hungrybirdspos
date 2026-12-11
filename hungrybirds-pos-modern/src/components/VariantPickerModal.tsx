@@ -80,15 +80,25 @@ export function VariantPickerModal({
                   onClick={() => onSelect(variant)}
                   className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left px-2.5 py-2 rounded-xl hover:bg-[#eff6ff]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2941e0] transition"
                 >
-                  <span className="min-w-0 flex flex-wrap items-center gap-1.5">
-                    <span className="font-sans text-sm font-semibold text-[#000000] truncate">
-                      {label}
-                    </span>
-                    {autoMods && (
-                      <span className="text-[10px] font-semibold bg-[#eff6ff] text-[#2941e0] border border-[#c5b9fa] px-2 py-0.5 rounded-[88px]">
-                        Extras
+                  <span className="min-w-0 flex items-center gap-2.5">
+                    {variant.imageUrl ? (
+                      <img
+                        src={variant.imageUrl}
+                        alt=""
+                        loading="lazy"
+                        className="w-10 h-10 rounded-xl object-cover border border-[#e0edff] bg-white shrink-0"
+                      />
+                    ) : null}
+                    <span className="min-w-0 flex flex-wrap items-center gap-1.5">
+                      <span className="font-sans text-sm font-semibold text-[#000000] truncate">
+                        {label}
                       </span>
-                    )}
+                      {autoMods && (
+                        <span className="text-[10px] font-semibold bg-[#eff6ff] text-[#2941e0] border border-[#c5b9fa] px-2 py-0.5 rounded-[88px]">
+                          Extras
+                        </span>
+                      )}
+                    </span>
                   </span>
                   <span className="font-display text-sm font-bold text-[#2941e0] tabular-nums shrink-0">
                     {formatAmount(variant.price)}

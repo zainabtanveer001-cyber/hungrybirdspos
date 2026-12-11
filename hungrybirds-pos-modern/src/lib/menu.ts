@@ -187,10 +187,25 @@ export interface VariantDraftRow {
   label: string;
   customName?: string;
   price: string | number;
+  imageUrl?: string;
   recipes: RecipeDraft[];
   useCustomModifiers?: boolean;
   modifierGroups?: ModifierGroup[];
   showOnWebsite?: boolean;
+}
+
+/**
+ * Resolves a variant item's own `imageUrl` without clobbering distinct sibling photos.
+ * Priority: explicit `rowImageUrl` (including `""` removal) -> existing item's `imageUrl` -> optional group fallback.
+ */
+export function resolveVariantImageUrl(
+  rowImageUrl: string | undefined,
+  existingImageUrl: string | undefined,
+  fallbackGroupImageUrl: string | undefined,
+): string {
+  if (rowImageUrl !== undefined) return rowImageUrl.trim();
+  if (existingImageUrl?.trim()) return existingImageUrl.trim();
+  return fallbackGroupImageUrl?.trim() || '';
 }
 
 export interface VariantGroupInput {
@@ -504,7 +519,7 @@ export async function saveVariantGroup(
         name,
         price: row.price,
         categoryId: input.categoryId,
-        imageUrl: input.imageUrl !== undefined ? input.imageUrl.trim() : (existing?.imageUrl || ''),
+        imageUrl: resolveVariantImageUrl(row.imageUrl, existing?.imageUrl, input.imageUrl),
         modifierGroups: nextModifiers.length > 0 ? nextModifiers : undefined,
         available: existing?.available ?? true,
         showOnWebsite: rowShow,
@@ -599,7 +614,7 @@ export async function bindExistingMenuItems(
       await db.menu.put({
         ...item,
         categoryId: input.categoryId,
-        imageUrl: sharedPhoto || item.imageUrl || '',
+        imageUrl: item.imageUrl?.trim() || sharedPhoto || '',
         variantGroupId: groupId,
         variantGroupName: groupName,
         variantLabel: label,

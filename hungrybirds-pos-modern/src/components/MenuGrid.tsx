@@ -14,7 +14,12 @@ import {
 } from '../lib/favorites';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
-import { buildMenuCards, formatVariantPriceRange, groupCartQty } from '../lib/variants';
+import {
+  buildMenuCards,
+  formatVariantPriceRange,
+  getDistinctVariantImages,
+  groupCartQty,
+} from '../lib/variants';
 import type { MenuCardEntry, MenuVariantGroup } from '../lib/variants';
 import { isPosCategory } from '../lib/websiteCatalog';
 import type { Category, MenuItem, UserRole } from '../lib/db/types';
@@ -385,18 +390,44 @@ export function MenuGrid({
                             }
                             className="w-full text-left flex-1 flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2941e0]"
                           >
-                            {entry.imageUrl ? (
-                              <img
-                                src={entry.imageUrl}
-                                alt=""
-                                loading="lazy"
-                                className="w-full h-24 object-cover border-b border-[#e0edff]"
-                              />
-                            ) : (
-                              <div className="w-full h-24 bg-[#eff6ff] flex items-center justify-center text-xs font-medium text-[#526066]">
-                                Menu
-                              </div>
-                            )}
+                            {(() => {
+                              const groupImages = getDistinctVariantImages(entry.variants, 4);
+                              if (groupImages.length > 1) {
+                                return (
+                                  <div
+                                    data-variant-collage={groupImages.length}
+                                    className="w-full h-24 grid grid-cols-2 gap-0.5 bg-[#e0edff] border-b border-[#e0edff] overflow-hidden"
+                                  >
+                                    {groupImages.map((img, idx) => (
+                                      <img
+                                        key={img}
+                                        src={img}
+                                        alt=""
+                                        loading="lazy"
+                                        className={`w-full h-full object-cover min-h-0 ${
+                                          groupImages.length === 3 && idx === 2 ? 'col-span-2' : ''
+                                        }`}
+                                      />
+                                    ))}
+                                  </div>
+                                );
+                              }
+                              if (groupImages.length === 1) {
+                                return (
+                                  <img
+                                    src={groupImages[0]}
+                                    alt=""
+                                    loading="lazy"
+                                    className="w-full h-24 object-cover border-b border-[#e0edff]"
+                                  />
+                                );
+                              }
+                              return (
+                                <div className="w-full h-24 bg-[#eff6ff] flex items-center justify-center text-xs font-medium text-[#526066]">
+                                  Menu
+                                </div>
+                              );
+                            })()}
                             <div className="p-3 pb-1.5 flex-1">
                               <h3 className="font-sans font-medium text-sm text-[#000000] leading-snug line-clamp-2 min-h-10">
                                 {entry.name}

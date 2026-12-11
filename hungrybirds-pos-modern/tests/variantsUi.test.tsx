@@ -18,6 +18,7 @@ vi.mock('../src/lib/useLive', () => ({
 }));
 
 import { MenuGrid } from '../src/components/MenuGrid';
+import { MultiVariantDishFields } from '../src/components/VariantGroupEditor';
 import { VariantPickerModal } from '../src/components/VariantPickerModal';
 
 const PIZZA_VARIANTS: MenuItem[] = [
@@ -121,5 +122,77 @@ describe('Bound variant MenuGrid card & VariantPickerModal UI', () => {
     expect(html).toContain('Quantity in cart for Small');
     expect(html).toContain('Quantity in cart for Large');
     expect(html).not.toContain('Quantity in cart for Medium');
+  });
+
+  it('renders multi-photo collage on MenuGrid when variants have distinct photos and single image when shared', () => {
+    fixtures.menu = [
+      { ...PIZZA_VARIANTS[0], imageUrl: 'https://img.example/s.jpg' },
+      { ...PIZZA_VARIANTS[1], imageUrl: 'https://img.example/m.jpg' },
+      { ...PIZZA_VARIANTS[2], imageUrl: 'https://img.example/l.jpg' },
+      { ...PIZZA_VARIANTS[3], imageUrl: 'https://img.example/xl.jpg' },
+    ];
+
+    const collageHtml = renderToStaticMarkup(
+      <MenuGrid onPick={() => {}} onPickGroup={() => {}} />,
+    );
+    expect(collageHtml).toContain('data-variant-collage="4"');
+    expect(collageHtml).toContain('https://img.example/s.jpg');
+    expect(collageHtml).toContain('https://img.example/m.jpg');
+    expect(collageHtml).toContain('https://img.example/l.jpg');
+    expect(collageHtml).toContain('https://img.example/xl.jpg');
+
+    fixtures.menu = PIZZA_VARIANTS.map((v) => ({ ...v, imageUrl: 'https://img.example/shared.jpg' }));
+    const sharedHtml = renderToStaticMarkup(
+      <MenuGrid onPick={() => {}} onPickGroup={() => {}} />,
+    );
+    expect(sharedHtml).not.toContain('data-variant-collage');
+    expect(sharedHtml).toContain('https://img.example/shared.jpg');
+  });
+
+  it('renders per-variant thumbnails inside VariantPickerModal and photo controls inside MultiVariantDishFields', () => {
+    const distinctVariants: MenuItem[] = [
+      { ...PIZZA_VARIANTS[0], imageUrl: 'https://img.example/opt1.jpg' },
+      { ...PIZZA_VARIANTS[1], imageUrl: 'https://img.example/opt2.jpg' },
+    ];
+    const group: MenuVariantGroup = {
+      kind: 'group',
+      groupId: 'VGRP_TIKKA',
+      name: 'Tikka Pizza',
+      categoryId: 'cat_pizza',
+      imageUrl: 'https://img.example/opt1.jpg',
+      variants: distinctVariants,
+      minPrice: 700,
+      maxPrice: 1100,
+    };
+
+    const pickerHtml = renderToStaticMarkup(
+      <VariantPickerModal
+        group={group}
+        cartQtyByMenuId={{}}
+        onSelect={() => {}}
+        onIncrement={() => {}}
+        onDecrement={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    expect(pickerHtml).toContain('https://img.example/opt1.jpg');
+    expect(pickerHtml).toContain('https://img.example/opt2.jpg');
+
+    const editorHtml = renderToStaticMarkup(
+      <MultiVariantDishFields
+        groupName="Rolls"
+        variants={[
+          { label: 'Zinger', price: 350, imageUrl: 'https://img.example/r1.jpg', recipes: [] },
+          { label: 'Behari', price: 400, imageUrl: 'https://img.example/r2.jpg', recipes: [] },
+        ]}
+        inventory={[]}
+        onChange={() => {}}
+      />,
+    );
+    expect(editorHtml).toContain('Upload photo for Zinger');
+    expect(editorHtml).toContain('Photo URL for Behari');
+    expect(editorHtml).toContain('Remove photo for Zinger');
+    expect(editorHtml).toContain('https://img.example/r1.jpg');
+    expect(editorHtml).toContain('https://img.example/r2.jpg');
   });
 });

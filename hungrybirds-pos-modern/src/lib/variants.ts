@@ -186,11 +186,27 @@ export function formatVariantPriceRange(
   return `${format(minPrice)} – ${format(maxPrice)}`;
 }
 
+export function getDistinctVariantImages(variants: readonly MenuItem[], limit = 4): string[] {
+  const cap = Math.max(0, Math.floor(limit));
+  if (cap === 0) return [];
+  const seen = new Set<string>();
+  const images: string[] = [];
+  for (const variant of variants) {
+    const img = variant.imageUrl?.trim();
+    if (!img || seen.has(img)) continue;
+    seen.add(img);
+    images.push(img);
+    if (images.length >= cap) break;
+  }
+  return images;
+}
+
 export function createDefaultVariantRows(
   preset: readonly string[] = VARIANT_PRESETS[0].options,
 ): Array<{
   label: string;
   price: string;
+  imageUrl?: string;
   recipes: Array<{ inventoryId: string; qtyRequired: string | number }>;
   useCustomModifiers: boolean;
   modifierGroups: ModifierGroup[];

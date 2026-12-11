@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CopyPlus, Layers, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, CopyPlus, ImagePlus, Layers, Plus, Trash2 } from 'lucide-react';
 import { formatAmount } from '../lib/format';
-import { bindExistingMenuItems } from '../lib/menu';
+import { bindExistingMenuItems, compressImageFile } from '../lib/menu';
 import type { RecipeDraft, VariantDraftRow } from '../lib/menu';
 import {
   VARIANT_PRESETS,
@@ -85,6 +85,8 @@ export function MultiVariantDishFields({
   variants,
   inventory,
   groupShowOnWebsite = true,
+  defaultImageUrl = '',
+  notify,
   onChange,
   onRequestImport,
 }: {
@@ -92,11 +94,31 @@ export function MultiVariantDishFields({
   variants: VariantDraftRow[];
   inventory: InventoryItem[];
   groupShowOnWebsite?: boolean;
+  defaultImageUrl?: string;
+  notify?: (message: string) => void;
   onChange: (next: VariantDraftRow[]) => void;
   onRequestImport?: (variantIndex: number) => void;
 }) {
+  const [compressingIdx, setCompressingIdx] = useState<number | null>(null);
+
   function updateVariant(index: number, patch: Partial<VariantDraftRow>) {
     onChange(variants.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  }
+
+  async function handleVariantImageFile(index: number, file: File | undefined) {
+    if (!file) return;
+    setCompressingIdx(index);
+    try {
+      const compressed = await compressImageFile(file);
+      updateVariant(index, { imageUrl: compressed });
+      const approxKb = Math.max(1, Math.round((compressed.length * 0.75) / 1024));
+      const label = variants[index]?.label.trim() || `Variant #${index + 1}`;
+      notify?.(`Photo compressed (~${approxKb} KB) for "${label}".`);
+    } catch (err) {
+      notify?.(err instanceof Error ? err.message : 'Could not process that image.');
+    } finally {
+      setCompressingIdx(null);
+    }
   }
 
   function moveVariant(index: number, delta: -1 | 1) {
@@ -228,6 +250,74 @@ export function MultiVariantDishFields({
                   className={`${INPUT} font-bold text-purple-800`}
                 />
               </div>
+
+              {(() => {
+                const rawRowPhoto = row.imageUrl ?? '';
+                const effectivePreview =
+                  row.imageUrl !== undefined ? row.imageUrl.trim() : defaultImageUrl.trim();
+                const usesDefault = row.imageUrl === undefined && Boolean(defaultImageUrl.trim());
+                return (
+                  <div className="flex flex-wrap items-center gap-2 p-2 rounded-xl bg-white border border-purple-100">
+                    {effectivePreview ? (
+                      <img
+                        src={effectivePreview}
+                        alt=""
+                        className="w-9 h-9 rounded-lg object-cover border border-purple-200 shrink-0 bg-white"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-lg bg-purple-50 border border-dashed border-purple-200 text-[9px] font-bold text-purple-500 flex items-center justify-center shrink-0">
+                        PIC
+                      </div>
+                    )}
+                    <label className="bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer shrink-0">
+                      <ImagePlus className="w-3 h-3" aria-hidden />
+                      <span>
+                        {compressingIdx === idx
+                          ? 'Compressing…'
+                          : effectivePreview && !usesDefault
+                            ? 'Change'
+                            : 'Upload'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={compressingIdx === idx}
+                        aria-label={`Upload photo for ${titleLabel}`}
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleVariantImageFile(idx, file);
+                        }}
+                      />
+                    </label>
+                    <input
+                      type="url"
+                      value={rawRowPhoto.startsWith('data:image/') ? '' : rawRowPhoto}
+                      onChange={(e) => updateVariant(idx, { imageUrl: e.target.value })}
+                      placeholder={
+                        rawRowPhoto.startsWith('data:image/')
+                          ? 'Compressed photo attached (or paste URL)'
+                          : usesDefault
+                            ? 'Using card default photo (or paste custom URL)'
+                            : 'Custom photo URL (optional)'
+                      }
+                      aria-label={`Photo URL for ${titleLabel}`}
+                      className={`${INPUT} flex-1 min-w-[140px] py-1.5`}
+                    />
+                    {effectivePreview && (
+                      <button
+                        type="button"
+                        onClick={() => updateVariant(idx, { imageUrl: '' })}
+                        aria-label={`Remove photo for ${titleLabel}`}
+                        className="text-[10px] font-bold text-red-600 hover:bg-red-50 px-2 py-1.5 rounded-lg shrink-0"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
               <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-gray-700 cursor-pointer">
                 <input
@@ -484,7 +574,7 @@ export function BindExistingItemsSection({
       {open && (
         <div className="space-y-3 pt-1">
           <p className="text-[11px] text-gray-600">
-            Select 2 or more standalone dishes (for example Small, Medium, Large, XL pizzas) to group them into one POS card while keeping each dish&apos;s own recipe and sales history.
+            Select 2 or more standalone dishes (for example Small, Medium, Large, XL pizzas) to group them into one POS card while keeping each dish&apos;s own photo, recipe, and sales history on the Website.
           </p>
 
           <input
@@ -521,6 +611,13 @@ export function BindExistingItemsSection({
                           onChange={() => toggleItem(item)}
                           className="rounded accent-indigo-600 w-4 h-4 shrink-0"
                         />
+                        {item.imageUrl ? (
+                          <img
+                            src={item.imageUrl}
+                            alt=""
+                            className="w-7 h-7 rounded-md object-cover border border-gray-200 shrink-0"
+                          />
+                        ) : null}
                         <span className="font-semibold text-gray-800 truncate">{item.name}</span>
                       </span>
                       <span className="text-[11px] text-gray-500 shrink-0 tabular-nums">
@@ -580,6 +677,13 @@ export function BindExistingItemsSection({
                   const item = menuById.get(entry.id);
                   return (
                     <li key={entry.id} className="flex items-center gap-1.5">
+                      {item?.imageUrl ? (
+                        <img
+                          src={item.imageUrl}
+                          alt=""
+                          className="w-7 h-7 rounded-md object-cover border border-gray-200 shrink-0"
+                        />
+                      ) : null}
                       <span className="text-[11px] text-gray-600 truncate flex-1" title={item?.name}>
                         {item?.name} ({formatAmount(item?.price || 0)})
                       </span>

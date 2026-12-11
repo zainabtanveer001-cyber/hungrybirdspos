@@ -119,6 +119,11 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     try {
       const compressed = await compressImageFile(file);
       setDraft((d) => ({ ...d, imageUrl: compressed }));
+      if (hasVariants) {
+        setVariantRows((rows) =>
+          rows.map((row) => (row.imageUrl?.trim() ? row : { ...row, imageUrl: compressed })),
+        );
+      }
       const approxKb = Math.max(1, Math.round((compressed.length * 0.75) / 1024));
       notify(`Photo compressed (~${approxKb} KB) and ready for "${draft.name.trim() || 'dish'}".`);
     } catch (err) {
@@ -209,11 +214,17 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     setHasVariants(true);
     const groupWebCat = group.variants.find((v) => v.websiteCategoryId)?.websiteCategoryId || '';
     const groupAnyVisible = group.variants.some((v) => v.showOnWebsite !== false);
+    const trimmedPhotos = group.variants.map((v) => v.imageUrl?.trim() || '');
+    const uniqueNonEmpty = [...new Set(trimmedPhotos.filter(Boolean))];
+    const sharedPhoto =
+      uniqueNonEmpty.length === 1 && trimmedPhotos.every((p) => p === uniqueNonEmpty[0])
+        ? uniqueNonEmpty[0]
+        : '';
     setDraft({
       name: group.name,
       price: '',
       categoryId: group.categoryId || posCategories[0]?.id || categories[0]?.id || '',
-      imageUrl: group.imageUrl || '',
+      imageUrl: sharedPhoto,
       soldByWeight: false,
       showOnWebsite: groupAnyVisible,
       websiteCategoryId: groupWebCat,
@@ -235,6 +246,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
           label,
           customName,
           price: String(v.price ?? ''),
+          imageUrl: v.imageUrl || '',
           showOnWebsite: v.showOnWebsite !== false,
           recipes: (recipesByItem.get(v.id) || []).map((r) => ({
             inventoryId: r.inventoryId,
@@ -633,6 +645,11 @@ export function AdminSettingsModal({ username, notify, onClose }: {
             </label>
           )}
 
+          {hasVariants && (
+            <p className="text-[11px] font-medium text-purple-900">
+              Default / Bulk Photo (optional) — Each variant keeps its own photo on the Website. Uploading here fills only variants without a photo.
+            </p>
+          )}
           <div className="flex flex-col sm:flex-row gap-2">
             <button
               type="button"
@@ -666,7 +683,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
           </div>
 
           {draft.imageUrl && (
-            <div className="flex items-center gap-2.5 p-2 rounded-xl bg-purple-50/60 border border-purple-200">
+            <div className="flex flex-wrap items-center gap-2.5 p-2 rounded-xl bg-purple-50/60 border border-purple-200">
               <img
                 src={draft.imageUrl}
                 alt="Dish preview"
@@ -682,6 +699,20 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                   Shown in place of the Menu card placeholder
                 </p>
               </div>
+              {hasVariants && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const photo = draft.imageUrl.trim();
+                    if (!photo) return;
+                    setVariantRows((rows) => rows.map((row) => ({ ...row, imageUrl: photo })));
+                    notify('Default photo applied to all variants.');
+                  }}
+                  className="text-[10px] font-bold text-purple-800 bg-white border border-purple-200 hover:bg-purple-100 px-2.5 py-1.5 rounded-lg shrink-0"
+                >
+                  Apply to all variants
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setDraft((d) => ({ ...d, imageUrl: '' }))}
@@ -698,6 +729,8 @@ export function AdminSettingsModal({ username, notify, onClose }: {
               variants={variantRows}
               inventory={inventory}
               groupShowOnWebsite={draft.showOnWebsite}
+              defaultImageUrl={draft.imageUrl}
+              notify={notify}
               onChange={setVariantRows}
               onRequestImport={(variantIndex) => setImportTarget({ kind: 'variant', index: variantIndex })}
             />
@@ -922,9 +955,18 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                               key={variant.id}
                               className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-white border border-indigo-100 text-[10px]"
                             >
-                              <span className="font-semibold text-gray-800 truncate">
-                                {variant.variantLabel || variant.name}
-                                {!vVis.visible ? ' (POS Only)' : ''}
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                {variant.imageUrl ? (
+                                  <img
+                                    src={variant.imageUrl}
+                                    alt=""
+                                    className="w-5 h-5 rounded object-cover border border-indigo-100 shrink-0"
+                                  />
+                                ) : null}
+                                <span className="font-semibold text-gray-800 truncate">
+                                  {variant.variantLabel || variant.name}
+                                  {!vVis.visible ? ' (POS Only)' : ''}
+                                </span>
                               </span>
                               <span className="text-gray-500 shrink-0 tabular-nums">
                                 {formatAmount(variant.price)} · {lines.length} ing.
