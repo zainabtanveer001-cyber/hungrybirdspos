@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { BellRing, ChefHat, CloudOff, Globe, LogOut, Menu, RefreshCw, Share2 } from 'lucide-react';
+import { BellRing, ChefHat, CloudOff, Globe, LogOut, Menu, RefreshCw } from 'lucide-react';
 import { db } from './lib/db';
 import { logAudit } from './lib/audit';
 import { useLive } from './lib/useLive';
@@ -23,12 +23,11 @@ import type { CartCharges } from './lib/cart';
 import { getModifierLibrary, resolveDishModifierGroups } from './lib/modifiers';
 import { buildMenuCards } from './lib/variants';
 import { getCustomer } from './lib/customers';
-import { getSaleOrderNumber } from './lib/orderSearch';
 import { holdOrder } from './lib/held';
 import { deriveOnlineOrderCharges, setOrderStatus } from './lib/onlineOrders';
 import { formatAmount } from './lib/format';
 import { MIN_DELIVERY_ORDER, recordSale, reopenSale, verifyStock } from './lib/sales';
-import { getSaleSharePhone, printReceipt, shareReceipt } from './lib/receipt';
+import { printReceipt, shareReceipt } from './lib/receipt';
 import { getPrinterSettings, restorePrinterDevice } from './lib/printer';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
@@ -46,6 +45,7 @@ import { CustomersModal } from './components/CustomersModal';
 import { SalesHistoryModal } from './components/SalesHistoryModal';
 import { InventoryModal } from './components/InventoryModal';
 import { LiveStockPanel } from './components/LiveStockPanel';
+import { RecentSalesPanel } from './components/RecentSalesPanel';
 import { SuppliersModal } from './components/SuppliersModal';
 import { ExpensesModal } from './components/ExpensesModal';
 import { SalesAnalyticsModal } from './components/SalesAnalyticsModal';
@@ -671,64 +671,53 @@ function App() {
               />
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+            <div className="space-y-4">
+              <RecentSalesPanel
+                role={session.role}
+                onManage={() => {
+                  if (session.role === 'CASHIER' || session.role === 'WAITER') {
+                    setPinForSalesHistory(true);
+                  } else {
+                    setSalesOpen(true);
+                  }
+                }}
+                onReprint={async (sale) => {
+                  try {
+                    const how = await printReceipt(sale);
+                    notify(
+                      how === 'browser'
+                        ? `Reprinting Order #${sale.id} from browser.`
+                        : `Reprinted Order #${sale.id}.`,
+                    );
+                  } catch {
+                    notify('Failed to reprint receipt.');
+                  }
+                }}
+                onShare={async (sale) => {
+                  try {
+                    const { phone } = await shareReceipt(sale);
+                    await logAudit(
+                      'RECEIPT_SHARED',
+                      `Receipt for Order #${sale.id} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
+                      session.username,
+                      sale.id,
+                    );
+                    notify(
+                      phone
+                        ? `Opening WhatsApp chat for +${phone}…`
+                        : `Sharing receipt for Order #${sale.id}…`,
+                    );
+                  } catch {
+                    notify('Failed to share receipt.');
+                  }
+                }}
+              />
+
               <LiveStockPanel
                 canManage={session.role === 'OWNER' || session.role === 'MANAGER'}
                 username={session.username}
                 onManage={() => setInventoryOpen(true)}
               />
-
-              <div className="bg-white p-4 rounded-2xl border border-[#e0edff]">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-display text-sm font-medium text-[#273238]">Recent Sales</h3>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (session.role === 'CASHIER' || session.role === 'WAITER') {
-                        setPinForSalesHistory(true);
-                      } else {
-                        setSalesOpen(true);
-                      }
-                    }}
-                    className="text-xs font-medium text-[#2941e0] hover:underline px-2 py-1"
-                  >
-                    Manage
-                  </button>
-                </div>
-                <RecentSales
-                  role={session.role}
-                  onReprint={async (sale) => {
-                    try {
-                      const how = await printReceipt(sale);
-                      notify(
-                        how === 'browser'
-                          ? `Reprinting Order #${sale.id} from browser.`
-                          : `Reprinted Order #${sale.id}.`,
-                      );
-                    } catch {
-                      notify('Failed to reprint receipt.');
-                    }
-                  }}
-                  onShare={async (sale) => {
-                    try {
-                      const { phone } = await shareReceipt(sale);
-                      await logAudit(
-                        'RECEIPT_SHARED',
-                        `Receipt for Order #${sale.id} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
-                        session.username,
-                        sale.id,
-                      );
-                      notify(
-                        phone
-                          ? `Opening WhatsApp chat for +${phone}…`
-                          : `Sharing receipt for Order #${sale.id}…`,
-                      );
-                    } catch {
-                      notify('Failed to share receipt.');
-                    }
-                  }}
-                />
-              </div>
             </div>
           </div>
 
@@ -1156,66 +1145,6 @@ function SyncBadge() {
       <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${status.state === 'syncing' ? 'animate-spin' : ''}`} aria-hidden />
       <span className="hidden sm:inline">{label}</span>
     </button>
-  );
-}
-
-function RecentSales({
-  role,
-  onReprint,
-  onShare,
-}: {
-  role: UserRole;
-  onReprint: (sale: Sale) => void;
-  onShare: (sale: Sale) => void;
-}) {
-  const sales = useLive(
-    () => db.sales.orderBy('timestamp').reverse().filter((s) => !s.voided).limit(8).toArray(),
-    [],
-  );
-  const hideTotals = role === 'CASHIER' || role === 'WAITER';
-
-  if (!sales?.length) return <p className="text-xs text-[#616f75] py-4 text-center">No sales recorded yet.</p>;
-
-  return (
-    <ul className="space-y-2 text-xs max-h-[420px] overflow-y-auto custom-scrollbar">
-      {sales.map((sale) => {
-        const itemCount = (sale.items || []).reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
-        const sharePhone = getSaleSharePhone(sale);
-        return (
-          <li key={sale.id} className="flex justify-between items-center gap-2 p-2.5 rounded-[10px] bg-[#f8fafd] border border-[#e0edff]">
-            <span className="text-[#526066] tabular-nums min-w-0 truncate">
-              #{getSaleOrderNumber(sale) || sale.id} · {new Date(sale.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-              {sale.tableNumber ? ` · ${sale.tableNumber}` : ` · ${(sale.orderType || 'DINE_IN').replace('_', ' ')}`}
-              {hideTotals ? ` · ${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : ''}
-            </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {!hideTotals && (
-                <span className="font-semibold text-[#000000] tabular-nums">{formatAmount(sale.total)}</span>
-              )}
-              <button
-                type="button"
-                onClick={() => onShare(sale)}
-                title={
-                  sharePhone
-                    ? `Send receipt directly to +${sharePhone} on WhatsApp`
-                    : 'Share receipt on WhatsApp'
-                }
-                className="text-[11px] font-semibold px-2 min-h-8 rounded-[6px] border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 inline-flex items-center gap-1 transition"
-              >
-                <Share2 className="w-3 h-3" aria-hidden /> Share
-              </button>
-              <button
-                type="button"
-                onClick={() => onReprint(sale)}
-                className="text-[11px] font-semibold px-2.5 min-h-8 rounded-[6px] border border-[#788991] bg-white hover:bg-[#eff6ff] hover:text-[#2941e0] text-[#273238] transition"
-              >
-                Reprint
-              </button>
-            </div>
-          </li>
-        );
-      })}
-    </ul>
   );
 }
 
