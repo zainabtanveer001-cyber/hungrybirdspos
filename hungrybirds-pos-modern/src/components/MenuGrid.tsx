@@ -19,6 +19,7 @@ import type { MenuCardEntry, MenuVariantGroup } from '../lib/variants';
 import { isPosCategory } from '../lib/websiteCatalog';
 import type { Category, MenuItem, UserRole } from '../lib/db/types';
 import { FavoritesManagerModal } from './FavoritesManagerModal';
+import { HorizontalDragScroll } from './HorizontalDragScroll';
 
 const ALL = 'ALL';
 const FAVORITES = 'POS_FAVORITES';
@@ -197,7 +198,12 @@ export function MenuGrid({
             </div>
           )}
         </div>
-        <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none" role="group" aria-label="Menu categories">
+        <HorizontalDragScroll
+          ariaLabel="Menu categories"
+          trackClassName="flex gap-2 pb-1"
+          size="md"
+          contentKey={`${posCategories.length}:${favoriteEntries.length}:${canManage ? 1 : 0}`}
+        >
           {(canManage || favoriteEntries.length > 0) && (
             <CategoryButton
               label="Favorites"
@@ -229,7 +235,7 @@ export function MenuGrid({
               onClick={() => setUserSelectedCategory(cat.id)}
             />
           ))}
-        </div>
+        </HorizontalDragScroll>
       </div>
 
       <div className="bg-white p-4 rounded-2xl border border-[#e0edff]">

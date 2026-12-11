@@ -124,6 +124,15 @@ a {
   background: var(--fellow-ink-subtle);
 }
 
+/* Hide native scrollbar on drag-scrollable horizontal category strips */
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
 /* Modal Overlay & Dialog System */
 [data-modal] {
   background: rgba(0, 5, 36, 0.55) !important;

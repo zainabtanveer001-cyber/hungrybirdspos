@@ -12,6 +12,7 @@ import { formatAmount } from '../lib/format';
 import { formatVariantPriceRange } from '../lib/variants';
 import type { MenuCardEntry } from '../lib/variants';
 import type { Category } from '../lib/db/types';
+import { HorizontalDragScroll } from './HorizontalDragScroll';
 import { Modal } from './Modal';
 
 function entryTitle(entry: MenuCardEntry): string {
@@ -246,7 +247,12 @@ export function FavoritesManagerModal({
             </div>
           </div>
 
-          <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none" role="group" aria-label="Filter menu by category">
+          <HorizontalDragScroll
+            ariaLabel="Filter menu by category"
+            trackClassName="flex gap-1.5 pb-1"
+            size="sm"
+            contentKey={categories.length}
+          >
             <button
               type="button"
               onClick={() => setFilterCat('ALL')}
@@ -274,7 +280,7 @@ export function FavoritesManagerModal({
                 {cat.name}
               </button>
             ))}
-          </div>
+          </HorizontalDragScroll>
 
           {filteredCatalog.length === 0 ? (
             <p className="text-xs text-[#616f75] py-4 text-center border border-dashed border-[#d4d4d8] rounded-xl">
