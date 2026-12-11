@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 44 (Left-Click Hold-and-Drag Horizontal Category Scroll)
+- **Current Phase:** Phase 3 Complete — Slice 45 (Independent Per-Variant Photos for Grouped Menu Items)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-11
+- **Last Updated:** 2026-12-12
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -140,10 +140,15 @@
   - **Pure Drag/Wheel/Overflow Engine & Reusable Hook (`src/lib/horizontalDragScroll.ts`, `src/hooks/useHorizontalDragScroll.ts`):** Added `startLeftClickDrag()` (`button === 0` only, leaving right-click completely untouched), `computeDragUpdate()` with a `6px` threshold (`DEFAULT_DRAG_THRESHOLD_PX`) so quick taps select categories normally while holding and moving `> 6px` pans smoothly and suppresses accidental `click` on release via capture-phase cancellation, window-level `mousemove`/`mouseup`/`blur` cleanup, `computeOverflowState()`, `computeWheelScrollDelta()` (non-passive native wheel translation), and `computeArrowScrollDelta()`.
   - **Shared Strip Component, CSS & POS Wiring (`src/components/HorizontalDragScroll.tsx`, `src/index.css`, `src/components/MenuGrid.tsx`, `src/components/FavoritesManagerModal.tsx`):** Added `.scrollbar-none` in `index.css` and built `<HorizontalDragScroll>` with `cursor-grab`/`cursor-grabbing` feedback plus subtle edge-faded left/right chevron buttons shown strictly on overflow; wired both the main POS `Menu categories` strip (`MenuGrid`) and the Favorites Manager `Filter menu by category` strip (`FavoritesManagerModal`).
   - Added 8 unit & SSR tests across `tests/horizontalDragScroll.test.ts` (5) and `tests/horizontalDragScrollUi.test.tsx` (3).
+- **Slice 45 — Independent Per-Variant Photos for Grouped Menu Items:**
+  - **Per-Variant Photo Persistence & Precedence (`src/lib/menu.ts`, `src/lib/variants.ts`):** Added optional `imageUrl` on `VariantDraftRow` and `resolveVariantImageUrl()` (`rowImageUrl` -> `existingImageUrl` -> optional `fallbackGroupImageUrl`) so `saveVariantGroup()` no longer overwrites every grouped item's photo with one shared image; updated `bindExistingMenuItems()` so existing item photos (`item.imageUrl`) always take precedence over optional `sharedPhoto`; added `getDistinctVariantImages()` to deduplicate and cap unique variant thumbnails.
+  - **Admin Settings & Variant Editor Controls (`src/components/VariantGroupEditor.tsx`, `src/components/AdminSettingsModal.tsx`):** Added per-variant compressed photo upload (`<label>`-wrapped `<input type="file">`), URL input, preview thumbnail, and single-variant `Remove` inside `MultiVariantDishFields`; updated `startEditGroup()` to load every variant's own photo into its row (only populating the top Default / Bulk Photo field when all variants share one identical photo); updated top upload to fill only photo-less rows and added explicit `"Apply to all variants"`; added per-item mini thumbnails in `BindExistingItemsSection` and the saved menu summary list.
+  - **POS Counter Collage & Picker Thumbnails (`src/components/MenuGrid.tsx`, `src/components/VariantPickerModal.tsx`):** Rendered each variant's own `40×40` thumbnail in `VariantPickerModal` and a `2×2` mini-collage on collapsed `MenuGrid` group cards when variants have `2–4` distinct photos (keeping a single photo when shared).
+  - Expanded tests in `tests/variants.test.ts` (+1 comprehensive unit test) and `tests/variantsUi.test.tsx` (+2 SSR UI tests).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **40 passed (40)** test files, **232 passed (232)** tests (`8.85s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2018 modules transformed.`, built in `2.00s`).
+- `cd hungrybirds-pos-modern && npm test` → **40 passed (40)** test files, **235 passed (235)** tests (`11.87s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2018 modules transformed.`, built in `2.28s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `132` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
@@ -159,7 +164,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 232 Vitest unit & regression tests
+npm test          # Run 235 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
