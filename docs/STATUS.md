@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 50 (Direct Edit Order Button in Recent Sales)
+- **Current Phase:** Phase 3 Complete — Slice 51 (Larger Menu Search Bar with Click-to-Select-All)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-12
 
@@ -163,11 +163,14 @@
 - **Slice 50 — Direct Edit (Re-open Order) Button in Recent Sales:**
   - **Direct Re-open Action with RBAC & Safety Guards (`src/components/RecentSalesPanel.tsx`, `src/App.tsx`):** Added an Owner/Manager-only `Edit` button (`Pencil`) on active, non-fully-refunded cards inside `RecentSalesPanel` backed by a single shared `handleReopenSale()` in `App.tsx`, inline `"Your cart is not empty"` overwrite confirmation when `hasCartItems` is true, `OwnerPinModal` authorization when triggered by `MANAGER`, mobile `#posCartMobileAnchor` scroll-into-view, and complete isolation from `CASHIER`/`WAITER` roles.
   - Expanded `tests/recentSalesUi.test.tsx` (5 tests) covering Owner/Manager visibility, Cashier/Waiter hiding, full-refund exclusion, and inline cart-overwrite confirmation.
+- **Slice 51 — Larger Menu Search Bar with Click-to-Select-All:**
+  - **Enlarged Search Control (`src/components/MenuSearchBar.tsx`, `src/components/MenuGrid.tsx`):** Extracted `#posMenuSearchInput` into `MenuSearchBar` at `h-12` (`48px`), `text-base` (`16px`), `pl-12 pr-12`, `rounded-xl`, `w-5 h-5` search/clear icons (`w-9 h-9` clear button), and added `selectAllInputText()` on both `onClick` and `onFocus` so clicking or pressing `/` selects all existing query text immediately.
+  - Added 2 unit & SSR regression tests in `tests/menuSearchUi.test.tsx`.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **43 passed (43)** test files, **248 passed (248)** tests (`15.85s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2021 modules transformed.`, built in `3.43s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `138` files).
+- `cd hungrybirds-pos-modern && npm test` → **44 passed (44)** test files, **250 passed (250)** tests (`12.31s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2022 modules transformed.`, built in `2.33s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `140` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
@@ -182,7 +185,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 248 Vitest unit & regression tests
+npm test          # Run 250 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173

@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-12] Larger Menu Search Bar with Click-to-Select-All (Slice 51)
+- **Enlarged Search Box & Instant Text Selection (`src/components/MenuSearchBar.tsx`, `src/components/MenuGrid.tsx`, `tests/menuSearchUi.test.tsx`):** Upgraded the POS menu search bar (`#posMenuSearchInput`) to `h-12` (`48px`), `text-base` (`16px`), `pl-12 pr-12`, and `rounded-xl` with `w-5 h-5` icons and wired `selectAllInputText()` to both `onClick` and `onFocus` so clicking the search bar or focusing via `/` immediately selects the entire search query for fast replacement.
+
 ## [2026-12-12] Direct Edit Button on Recent Sales Cards (Slice 50)
 - **One-Click Order Re-open with RBAC & Overwrite Safety (`src/components/RecentSalesPanel.tsx`, `src/App.tsx`, `tests/recentSalesUi.test.tsx`):** Added an Owner/Manager-only `Edit` button directly on active non-fully-refunded Recent Sales cards calling a shared `handleReopenSale()` handler in `App.tsx`, complete with inline non-empty-cart overwrite confirmation, `OwnerPinModal` authorization for Managers, mobile scroll-to-cart, and strict hiding for `CASHIER` / `WAITER`.
 
