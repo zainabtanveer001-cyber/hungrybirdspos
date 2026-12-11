@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 43 (POS vs. Website Menu Visibility & Separate Website Category Mapping)
+- **Current Phase:** Phase 3 Complete — Slice 44 (Left-Click Hold-and-Drag Horizontal Category Scroll)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-11
 
@@ -136,11 +136,15 @@
   - **POS Counter & Admin Settings Controls (`src/components/MenuGrid.tsx`, `src/components/AdminSettingsModal.tsx`, `src/components/VariantGroupEditor.tsx`, `src/components/DealMakerSection.tsx`):** Excluded `WEBSITE_ONLY` categories from POS counter tabs (`MenuGrid`) while keeping POS category accounting unchanged; added category channel selectors (`Both` / `POS Only` / `Web Only`), dish/deal `Show on Website` switches, optional `Website Category` override selectors, per-variant size `Show on Website` toggles, `Website`/`POS Only`/`Web Cat` pills, and 1-click eye-icon website visibility toggles in `AdminSettingsModal`.
   - **Customer Website Filtering, AI Synchronization & Rules (`hungrybirdswebsite/appwebsite.js`, `hungrybirdswebsite/firestore.rules`, `hungrybirdswebsite/tests/qa.test.mjs`):** Added `buildWebsiteCatalog()` in `appwebsite.js` to filter out `showOnWebsite: false` and non-overridden `POS_ONLY` items, remap `websiteCategoryId` onto Website category tabs (including `WEBSITE_ONLY` categories), auto-hide empty categories, exclude hidden items from the Website AI Assistant (`buildLocalMenuFallback` & Gemini context), and reject hidden items inside `validFirstOrderItem()` in `hungrybirdswebsite/firestore.rules`.
   - Added 5 unit & SSR tests in `hungrybirdspos` across `tests/websiteCatalog.test.ts` (2) and `tests/websiteCatalogUi.test.tsx` (3), and added `TC-057` in `hungrybirdswebsite/tests/qa.test.mjs`.
+- **Slice 44 — Left-Click Hold-and-Drag Horizontal Category Scroll:**
+  - **Pure Drag/Wheel/Overflow Engine & Reusable Hook (`src/lib/horizontalDragScroll.ts`, `src/hooks/useHorizontalDragScroll.ts`):** Added `startLeftClickDrag()` (`button === 0` only, leaving right-click completely untouched), `computeDragUpdate()` with a `6px` threshold (`DEFAULT_DRAG_THRESHOLD_PX`) so quick taps select categories normally while holding and moving `> 6px` pans smoothly and suppresses accidental `click` on release via capture-phase cancellation, window-level `mousemove`/`mouseup`/`blur` cleanup, `computeOverflowState()`, `computeWheelScrollDelta()` (non-passive native wheel translation), and `computeArrowScrollDelta()`.
+  - **Shared Strip Component, CSS & POS Wiring (`src/components/HorizontalDragScroll.tsx`, `src/index.css`, `src/components/MenuGrid.tsx`, `src/components/FavoritesManagerModal.tsx`):** Added `.scrollbar-none` in `index.css` and built `<HorizontalDragScroll>` with `cursor-grab`/`cursor-grabbing` feedback plus subtle edge-faded left/right chevron buttons shown strictly on overflow; wired both the main POS `Menu categories` strip (`MenuGrid`) and the Favorites Manager `Filter menu by category` strip (`FavoritesManagerModal`).
+  - Added 8 unit & SSR tests across `tests/horizontalDragScroll.test.ts` (5) and `tests/horizontalDragScrollUi.test.tsx` (3).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **38 passed (38)** test files, **224 passed (224)** tests (`11.57s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2015 modules transformed.`, built in `17.10s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `127` files).
+- `cd hungrybirds-pos-modern && npm test` → **40 passed (40)** test files, **232 passed (232)** tests (`8.85s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2018 modules transformed.`, built in `2.00s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `132` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
@@ -155,7 +159,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 224 Vitest unit & regression tests
+npm test          # Run 232 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
