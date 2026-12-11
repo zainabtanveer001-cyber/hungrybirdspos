@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-12] Login Screen Password Visibility Toggle (Slice 48)
+- **Password Reveal Eye Button (`src/components/PasswordInput.tsx`, `src/components/LoginScreen.tsx`, `src/index.css`, `tests/loginScreen.test.tsx`):** Added `PasswordInput` with a `36×36px` `type="button"` `Eye` / `EyeOff` toggle (`aria-label`, `aria-pressed`, `aria-controls`) and `.password-input-no-native-reveal` Edge reveal suppression, wired into both the main POS login screen (`#loginPassword`) and the first-time Owner Setup modal (`#setupPassword`).
+
 ## [2026-12-12] Inline Quick Quantity Input in Cart (Slice 47)
 - **Always-Editable Cart Quantity Box (`src/lib/cart.ts`, `src/components/CartPanel.tsx`, `tests/cart.test.ts`, `tests/cartPanel.test.tsx`):** Added `CartQtyInput` between `-` and `+` on every non-weighted cart row (`inputMode="numeric"`, click/focus auto-select, live total updates for `1–999`, `Enter` commit, `Escape` revert) backed by `sanitizeQuickQtyDigits()`, `parseLiveQuickQty()`, and `parseQuickQtyInput()` that clamp `0` to `1` and restore blank inputs to the prior quantity so items can never be deleted accidentally from the box.
 
