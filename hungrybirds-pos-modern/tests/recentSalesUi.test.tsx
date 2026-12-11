@@ -98,7 +98,7 @@ const SAMPLE_SALES: Sale[] = [
 ];
 
 describe('RecentSalesPanel SSR rendering and RBAC visibility', () => {
-  it('renders filter pills, rich at-a-glance order cards, and Owner totals + Instant Price badge', () => {
+  it('renders filter pills, rich at-a-glance order cards, and Owner totals + Instant Price + Edit button', () => {
     const html = renderToStaticMarkup(
       <RecentSalesPanel
         role="OWNER"
@@ -106,6 +106,7 @@ describe('RecentSalesPanel SSR rendering and RBAC visibility', () => {
         onManage={NOOP}
         onReprint={NOOP}
         onShare={NOOP}
+        onEdit={NOOP}
       />,
     ).replaceAll('\u00a0', ' ');
 
@@ -131,6 +132,7 @@ describe('RecentSalesPanel SSR rendering and RBAC visibility', () => {
     expect(html).toContain('Walk-in customer');
     expect(html).toContain('Share');
     expect(html).toContain('Reprint');
+    expect(html).toContain('title="Re-open into the cart for editing"');
     expect(html).toContain('Details');
   });
 
@@ -171,6 +173,7 @@ describe('RecentSalesPanel SSR rendering and RBAC visibility', () => {
           onManage={NOOP}
           onReprint={NOOP}
           onShare={NOOP}
+          onEdit={NOOP}
         />,
       ).replaceAll('\u00a0', ' ');
 
@@ -185,6 +188,7 @@ describe('RecentSalesPanel SSR rendering and RBAC visibility', () => {
       expect(html).toContain('Discounted');
       expect(html).toContain('Partial Refund');
       expect(html).toContain('Amounts hidden (Blind Cash Close)');
+      expect(html).not.toContain('Re-open into the cart for editing');
 
       expect(html).not.toContain('Rs');
       expect(html).not.toContain('3,000');
@@ -194,7 +198,7 @@ describe('RecentSalesPanel SSR rendering and RBAC visibility', () => {
     }
   });
 
-  it('allows Manager to view rupee totals while keeping Owner-only instant-price variance and notes hidden', () => {
+  it('allows Manager to view rupee totals and Edit action while keeping Owner-only instant-price variance and notes hidden', () => {
     const html = renderToStaticMarkup(
       <RecentSalesPanel
         role="MANAGER"
@@ -203,14 +207,41 @@ describe('RecentSalesPanel SSR rendering and RBAC visibility', () => {
         onManage={NOOP}
         onReprint={NOOP}
         onShare={NOOP}
+        onEdit={NOOP}
       />,
     ).replaceAll('\u00a0', ' ');
 
     expect(html).toContain('Rs 3,000');
     expect(html).toContain('Subtotal');
     expect(html).toContain('Received Rs 1,500 · Change Rs 250');
+    expect(html).toContain('title="Re-open into the cart for editing"');
     expect(html).not.toContain('Price +Rs 100');
     expect(html).not.toContain('Profit +Rs 100');
     expect(html).not.toContain('Rush hour adjustment');
+  });
+
+  it('hides Edit on fully refunded orders and renders inline cart-overwrite confirmation when cart has items', () => {
+    const refundedSale: Sale = {
+      ...SAMPLE_SALES[1],
+      refundStatus: 'FULL',
+      refundedAmount: 420,
+    };
+    const html = renderToStaticMarkup(
+      <RecentSalesPanel
+        role="OWNER"
+        sales={[SAMPLE_SALES[0], refundedSale]}
+        hasCartItems
+        initialConfirmEditId={201}
+        onManage={NOOP}
+        onReprint={NOOP}
+        onShare={NOOP}
+        onEdit={NOOP}
+      />,
+    ).replaceAll('\u00a0', ' ');
+
+    const editMatches = html.match(/Re-open into the cart for editing/g) ?? [];
+    expect(editMatches).toHaveLength(1);
+    expect(html).toContain('Your cart is not empty. Overwrite it with Order #HBR-201?');
+    expect(html).toContain('Overwrite &amp; Edit');
   });
 });

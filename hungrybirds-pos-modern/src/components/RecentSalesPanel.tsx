@@ -5,6 +5,7 @@ import {
   CreditCard,
   Globe,
   MapPin,
+  Pencil,
   Printer,
   ReceiptText,
   Share2,
@@ -21,16 +22,20 @@ import {
 } from '../lib/recentSales';
 import type { RecentSaleSummary, RecentSalesFilter } from '../lib/recentSales';
 import { useLive } from '../lib/useLive';
+import { OwnerPinModal } from './OwnerPinModal';
 
 export interface RecentSalesPanelProps {
   role: UserRole;
   onManage: () => void;
   onReprint: (sale: Sale) => void;
   onShare: (sale: Sale) => void;
+  onEdit?: (sale: Sale) => void | Promise<void>;
+  hasCartItems?: boolean;
   /** Optional list used in deterministic SSR/unit tests; in runtime loads latest 15 live from Dexie. */
   sales?: Sale[];
   initialFilter?: RecentSalesFilter;
   initialExpandedId?: number | string | null;
+  initialConfirmEditId?: number | string | null;
 }
 
 const FILTER_OPTIONS: ReadonlyArray<{ key: RecentSalesFilter; label: string }> = [
@@ -277,9 +282,12 @@ export function RecentSalesPanel({
   onManage,
   onReprint,
   onShare,
+  onEdit,
+  hasCartItems = false,
   sales: salesProp,
   initialFilter = 'ALL',
   initialExpandedId = null,
+  initialConfirmEditId = null,
 }: RecentSalesPanelProps) {
   const liveSales = useLive(
     () =>
@@ -292,17 +300,34 @@ export function RecentSalesPanel({
   const [expandedKey, setExpandedKey] = useState<string | null>(
     initialExpandedId != null ? String(initialExpandedId) : null,
   );
+  const [confirmEditKey, setConfirmEditKey] = useState<string | null>(
+    initialConfirmEditId != null ? String(initialConfirmEditId) : null,
+  );
+  const [pendingPinEdit, setPendingPinEdit] = useState<Sale | null>(null);
 
   const activeSales = salesProp ?? liveSales ?? [];
   const header = summarizeRecentSalesHeader(activeSales, filter);
   const visibleSales = filterRecentSales(activeSales, filter);
   const hideTotals = role === 'CASHIER' || role === 'WAITER';
+  const canEdit = Boolean(onEdit) && (role === 'OWNER' || role === 'MANAGER');
+
+  function triggerEdit(sale: Sale) {
+    if (!onEdit) return;
+    if (role === 'OWNER') void onEdit(sale);
+    else setPendingPinEdit(sale);
+  }
+
+  function handleEditClick(sale: Sale, key: string) {
+    if (hasCartItems) setConfirmEditKey(key);
+    else triggerEdit(sale);
+  }
 
   return (
-    <section
-      aria-label="Recent Sales"
-      className="bg-white p-4 rounded-2xl border border-[#e0edff] space-y-3"
-    >
+    <>
+      <section
+        aria-label="Recent Sales"
+        className="bg-white p-4 rounded-2xl border border-[#e0edff] space-y-3"
+      >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <h3 className="font-display text-sm font-medium text-[#273238] flex items-center gap-1.5">
@@ -483,6 +508,16 @@ export function RecentSalesPanel({
                       >
                         <Printer className="w-3 h-3" aria-hidden /> Reprint
                       </button>
+                      {canEdit && !sale.voided && sale.refundStatus !== 'FULL' && (
+                        <button
+                          type="button"
+                          onClick={() => handleEditClick(sale, summary.key)}
+                          title="Re-open into the cart for editing"
+                          className="text-[11px] font-semibold px-2.5 min-h-8 rounded-[6px] border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 inline-flex items-center gap-1 transition"
+                        >
+                          <Pencil className="w-3 h-3" aria-hidden /> Edit
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-expanded={isExpanded}
@@ -521,6 +556,31 @@ export function RecentSalesPanel({
                   </div>
                 </div>
 
+                {canEdit && confirmEditKey === summary.key && !sale.voided && sale.refundStatus !== 'FULL' && (
+                  <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-2 border-t border-amber-200 bg-amber-50/70">
+                    <span className="text-xs font-semibold text-[#273238] mr-auto">
+                      Your cart is not empty. Overwrite it with Order #{summary.orderNumber}?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEditKey(null)}
+                      className="text-[11px] font-semibold px-2.5 min-h-8 rounded-[6px] border border-[#788991] bg-white hover:bg-[#eff6ff] text-[#273238] transition"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmEditKey(null);
+                        triggerEdit(sale);
+                      }}
+                      className="text-[11px] font-semibold px-3 min-h-8 rounded-[6px] bg-amber-700 hover:bg-amber-800 text-white transition"
+                    >
+                      Overwrite &amp; Edit
+                    </button>
+                  </div>
+                )}
+
                 {isExpanded && (
                   <div id={detailsId}>
                     <SaleDetailsBreakdown summary={summary} />
@@ -531,6 +591,19 @@ export function RecentSalesPanel({
           })}
         </ul>
       )}
-    </section>
+      </section>
+
+      {pendingPinEdit && onEdit && (
+        <OwnerPinModal
+          action="Re-opening a completed sale for editing needs owner authorization."
+          onClose={() => setPendingPinEdit(null)}
+          onAuthorized={() => {
+            const target = pendingPinEdit;
+            setPendingPinEdit(null);
+            void onEdit(target);
+          }}
+        />
+      )}
+    </>
   );
 }

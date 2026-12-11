@@ -467,6 +467,45 @@ function App() {
     return <LoginScreen onSignedIn={(user: User) => setSession({ username: user.username, role: user.role })} />;
   }
 
+  async function handleReopenSale(sale: Sale) {
+    if (!session) return;
+    await reopenSale(sale, session.username);
+    const remainingItems = (sale.items || [])
+      .map((line) => ({
+        ...line,
+        qty: Math.max(0, (Number(line.qty) || 0) - (Number(line.refundedQty) || 0)),
+        refundedQty: undefined,
+      }))
+      .filter((line) => line.qty > 0);
+    setCart(remainingItems);
+    setCharges({
+      orderType: sale.orderType || 'DINE_IN',
+      tableNumber: sale.tableNumber,
+      ...restoreDiscountFields(sale.discountPercent, sale.discountAmount),
+      deliveryCharge: Number(sale.deliveryCharge) || 0,
+      packingCharge: Number(sale.packingCharge) || 0,
+      taxPercent: Number(sale.taxPercent) || 0,
+      otherCharge: Number(sale.otherCharge) || 0,
+      loyaltyPoints: Number(sale.loyaltyRedeemPoints) || 0,
+    });
+    setCustomer(sale.customer || sale.deliveryInfo || {});
+    let linkedOrder: OnlineOrder | undefined;
+    if (sale.onlineOrderId) {
+      linkedOrder = await db.onlineOrders.where('cloudId').equals(sale.onlineOrderId).first();
+    }
+    if (!linkedOrder && sale.id !== undefined) {
+      linkedOrder = (await db.onlineOrders.toArray()).find((o) => o.saleId === sale.id);
+    }
+    setActiveOnlineOrder(linkedOrder ?? null);
+    setSalesOpen(false);
+    notify(`Order #${sale.id} loaded back into the cart.`);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setTimeout(() => {
+        document.getElementById('posCartMobileAnchor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+    }
+  }
+
   return (
     <div className="h-screen overflow-hidden bg-ui-bg flex flex-col">
       <header className="bg-white px-2.5 sm:px-6 h-14 flex justify-between items-center gap-1.5 sm:gap-3 sticky top-0 z-40 border-b border-[#d4d4d8] shrink-0">
@@ -674,6 +713,7 @@ function App() {
             <div className="space-y-4">
               <RecentSalesPanel
                 role={session.role}
+                hasCartItems={cart.length > 0}
                 onManage={() => {
                   if (session.role === 'CASHIER' || session.role === 'WAITER') {
                     setPinForSalesHistory(true);
@@ -681,6 +721,7 @@ function App() {
                     setSalesOpen(true);
                   }
                 }}
+                onEdit={handleReopenSale}
                 onReprint={async (sale) => {
                   try {
                     const how = await printReceipt(sale);
@@ -982,38 +1023,7 @@ function App() {
           notify={notify}
           hasCartItems={cart.length > 0}
           onClose={() => setSalesOpen(false)}
-          onReopen={async (sale: Sale) => {
-            await reopenSale(sale, session.username);
-            const remainingItems = (sale.items || [])
-              .map((line) => ({
-                ...line,
-                qty: Math.max(0, (Number(line.qty) || 0) - (Number(line.refundedQty) || 0)),
-                refundedQty: undefined,
-              }))
-              .filter((line) => line.qty > 0);
-            setCart(remainingItems);
-            setCharges({
-              orderType: sale.orderType || 'DINE_IN',
-              tableNumber: sale.tableNumber,
-              ...restoreDiscountFields(sale.discountPercent, sale.discountAmount),
-              deliveryCharge: Number(sale.deliveryCharge) || 0,
-              packingCharge: Number(sale.packingCharge) || 0,
-              taxPercent: Number(sale.taxPercent) || 0,
-              otherCharge: Number(sale.otherCharge) || 0,
-              loyaltyPoints: Number(sale.loyaltyRedeemPoints) || 0,
-            });
-            setCustomer(sale.customer || sale.deliveryInfo || {});
-            let linkedOrder: OnlineOrder | undefined;
-            if (sale.onlineOrderId) {
-              linkedOrder = await db.onlineOrders.where('cloudId').equals(sale.onlineOrderId).first();
-            }
-            if (!linkedOrder && sale.id !== undefined) {
-              linkedOrder = (await db.onlineOrders.toArray()).find((o) => o.saleId === sale.id);
-            }
-            setActiveOnlineOrder(linkedOrder ?? null);
-            setSalesOpen(false);
-            notify(`Order #${sale.id} loaded back into the cart.`);
-          }}
+          onReopen={handleReopenSale}
         />
       )}
 
