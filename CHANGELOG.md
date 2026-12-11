@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-12] Inline Quick Quantity Input in Cart (Slice 47)
+- **Always-Editable Cart Quantity Box (`src/lib/cart.ts`, `src/components/CartPanel.tsx`, `tests/cart.test.ts`, `tests/cartPanel.test.tsx`):** Added `CartQtyInput` between `-` and `+` on every non-weighted cart row (`inputMode="numeric"`, click/focus auto-select, live total updates for `1–999`, `Enter` commit, `Escape` revert) backed by `sanitizeQuickQtyDigits()`, `parseLiveQuickQty()`, and `parseQuickQtyInput()` that clamp `0` to `1` and restore blank inputs to the prior quantity so items can never be deleted accidentally from the box.
+
 ## [2026-12-12] Always-Visible Pinned Order Type Toggle in Cart Header (Slice 46)
 - **Full-Width Pinned Order Type Row (`src/components/CartPanel.tsx`, `tests/cartPanel.test.tsx`):** Stacked the `Dine In` / `Takeaway` / `Delivery` segmented control onto its own full-width `grid-cols-3` row below `Current Order` and `Clear` inside the pinned (`shrink-0`) cart header so all three options stay completely visible on desktop, tablet, and mobile sidebars without clipping.
 

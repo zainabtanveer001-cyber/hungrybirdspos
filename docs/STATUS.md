@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 46 (Always-Visible Pinned Order Type Toggle in Cart Header)
+- **Current Phase:** Phase 3 Complete — Slice 47 (Inline Quick Quantity Input in Cart)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-12
 
@@ -148,10 +148,14 @@
 - **Slice 46 — Always-Visible Pinned Order Type Toggle in Cart Header:**
   - Stacked the `Dine In | Takeaway | Delivery` segmented toggle (`CartPanel.tsx`) onto its own full-width 3-equal-column row inside the `shrink-0` cart header (`flex-col gap-2.5` + `grid-cols-3 w-full`, keeping `Current Order`, item pill, and `Clear` cleanly on the top row) so `Delivery` is never clipped off the right edge of the desktop cart sidebar.
   - Added a regression test in `tests/cartPanel.test.tsx` asserting the full-width 3-column row inside the pinned header.
+- **Slice 47 — Inline Quick Quantity Input in Cart:**
+  - **Quick Quantity Parsing & Safety (`src/lib/cart.ts`):** Added `MAX_CART_LINE_QTY` (`999`), `sanitizeQuickQtyDigits()`, `parseLiveQuickQty()`, and `parseQuickQtyInput()` so typing digits (`1–999`) updates totals live while `0` clamps to `1` and empty blur restores the pre-edit quantity (never deleting an item through the keyboard box; only `-` or trash removes items).
+  - **Inline Numeric Box (`src/components/CartPanel.tsx`):** Added internal `<CartQtyInput>` between `-` and `+` on every non-weighted cart row (`inputMode="numeric"`, auto-select on focus, `Enter` commit, `Escape` revert, weighted items keep their weight chip).
+  - Added 1 unit test in `tests/cart.test.ts` and 1 SSR regression test in `tests/cartPanel.test.tsx`.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **40 passed (40)** test files, **236 passed (236)** tests (`8.24s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2018 modules transformed.`, built in `1.50s`).
+- `cd hungrybirds-pos-modern && npm test` → **40 passed (40)** test files, **238 passed (238)** tests (`10.24s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2018 modules transformed.`, built in `2.14s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `132` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
@@ -167,7 +171,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 236 Vitest unit & regression tests
+npm test          # Run 238 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
