@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-12] Informative & Expandable Recent Sales Panel (Slice 49)
+- **Full-Width Order Cards, Filters & Expandable Details (`src/lib/recentSales.ts`, `src/components/RecentSalesPanel.tsx`, `src/App.tsx`, `tests/recentSales.test.ts`, `tests/recentSalesUi.test.tsx`):** Upgraded Recent Sales to span the full workspace width above Live Stock with the latest `15` active orders, `All` / `Dine In` / `Takeaway` / `Delivery` quick filter pills, at-a-glance cards (Order #, time, order type/table, `Website` & delivery status, item preview, customer name & phone, payment badge, staff name, `Share`, `Reprint`, and `Details` expand/collapse), and full itemized/charge/payment/refund breakdowns while preserving Blind Cash Close (zero rupee amounts shown to `CASHIER` / `WAITER`) and Owner-only Instant Price variance visibility.
+
 ## [2026-12-12] Login Screen Password Visibility Toggle (Slice 48)
 - **Password Reveal Eye Button (`src/components/PasswordInput.tsx`, `src/components/LoginScreen.tsx`, `src/index.css`, `tests/loginScreen.test.tsx`):** Added `PasswordInput` with a `36×36px` `type="button"` `Eye` / `EyeOff` toggle (`aria-label`, `aria-pressed`, `aria-controls`) and `.password-input-no-native-reveal` Edge reveal suppression, wired into both the main POS login screen (`#loginPassword`) and the first-time Owner Setup modal (`#setupPassword`).
 

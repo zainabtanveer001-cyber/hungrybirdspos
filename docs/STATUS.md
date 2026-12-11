@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 48 (Login Screen Password Visibility Toggle)
+- **Current Phase:** Phase 3 Complete — Slice 49 (Informative Expandable Recent Sales Panel)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-12
 
@@ -156,11 +156,15 @@
   - **Reusable Accessible Toggle Component (`src/components/PasswordInput.tsx`, `src/index.css`):** Created `PasswordInput` wrapping the native input with a `36×36px` (`w-9 h-9`, `type="button"`) right-aligned `Eye` / `EyeOff` button (`aria-label`, `aria-pressed`, `aria-controls`, `pr-11`), and added `.password-input-no-native-reveal::-ms-reveal` / `::-ms-clear` rules so Windows Edge does not render a duplicate eye icon.
   - **POS Login & Owner Setup (`src/components/LoginScreen.tsx`):** Wired `PasswordInput` into both the main `#loginPassword` sign-in form and the `#setupPassword` field inside `OwnerSetupModal`.
   - Added 2 SSR regression tests in `tests/loginScreen.test.tsx`.
+- **Slice 49 — Informative & Expandable Recent Sales Panel:**
+  - **View-Model, Filtering & RBAC Isolation (`src/lib/recentSales.ts`):** Added `RECENT_SALES_LIMIT = 15`, `filterRecentSales()`, `summarizeRecentSalesHeader()`, and `buildRecentSaleSummary()` producing readable item previews (regular, weighted `kg`, and Deal components), customer name/phone/address fallbacks, `Website` & delivery-status flags, split-tender labels, and strict Owner-only Instant Price variance isolation (`null` for Manager/Cashier/Waiter) plus `hideTotals` for Blind Cash Close.
+  - **Full-Width Expandable Cards (`src/components/RecentSalesPanel.tsx`, `src/App.tsx`):** Stacked `RecentSalesPanel` at full workspace width above `LiveStockPanel` with quick order-type filter pills (`All`, `Dine In`, `Takeaway`, `Delivery`), live net total badge (Owner/Manager only), rich at-a-glance order cards, sibling `Share` / `Reprint` / `Details` buttons, and click-to-expand itemized, customer/delivery, charge, discount, refund, and tender/change breakdowns while hiding every rupee figure for `CASHIER` and `WAITER`.
+  - Added 7 unit & SSR regression tests across `tests/recentSales.test.ts` (3) and `tests/recentSalesUi.test.tsx` (4).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **41 passed (41)** test files, **240 passed (240)** tests (`13.37s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2019 modules transformed.`, built in `20.77s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `134` files).
+- `cd hungrybirds-pos-modern && npm test` → **43 passed (43)** test files, **247 passed (247)** tests (`16.36s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2021 modules transformed.`, built in `4.02s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `138` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
@@ -175,7 +179,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 240 Vitest unit & regression tests
+npm test          # Run 247 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
