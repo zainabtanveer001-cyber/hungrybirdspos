@@ -5,7 +5,8 @@ import { pushCategory, pushMenu } from './sync';
 import { componentMultiplier, formatDealSummary } from './deals';
 import { sanitizeModifierGroups } from './modifiers';
 import { formatVariantDishName, newVariantGroupId } from './variants';
-import type { Category, DealComponent, MenuItem, ModifierGroup, Recipe } from './db/types';
+import { normalizeWebsiteCategoryOverride } from './websiteCatalog';
+import type { Category, CategoryChannel, DealComponent, MenuItem, ModifierGroup, Recipe } from './db/types';
 
 export const MAX_IMAGE_DIMENSION = 800;
 export const IMAGE_JPEG_QUALITY = 0.72;
@@ -75,8 +76,11 @@ export function compressImageFile(
   });
 }
 
+let categorySeq = 0;
+
 export function newCategoryId(): string {
-  return `CAT_${Date.now()}`;
+  categorySeq = (categorySeq + 1) % 1000;
+  return `CAT_${Date.now()}_${categorySeq}`;
 }
 
 export function newMenuItemId(): string {
@@ -87,23 +91,70 @@ export function newVariantMenuItemId(index: number): string {
   return `MENU_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 5)}`;
 }
 
-export async function saveCategory(name: string, user: string): Promise<Category> {
+export async function saveCategory(
+  name: string,
+  user: string,
+  channel: CategoryChannel = 'BOTH',
+): Promise<Category> {
   const trimmed = name.trim();
   if (!trimmed) throw new Error('Enter a category name.');
-  const category = { id: newCategoryId(), name: trimmed };
+  const cleanChannel: CategoryChannel =
+    channel === 'POS_ONLY' || channel === 'WEBSITE_ONLY' ? channel : 'BOTH';
+  const category: Category = {
+    id: newCategoryId(),
+    name: trimmed,
+    ...(cleanChannel !== 'BOTH' ? { channel: cleanChannel } : {}),
+  };
   await db.categories.put(category);
   await pushCategory(category.id);
-  await logAudit('CATEGORY_ADDED', `Category "${trimmed}" added`, user);
+  await logAudit(
+    'CATEGORY_ADDED',
+    `Category "${trimmed}" added${cleanChannel !== 'BOTH' ? ` (${cleanChannel})` : ''}`,
+    user,
+  );
   return category;
 }
 
-/** Items fall back to "Uncategorized" rather than being deleted with their category. */
+/** Updates whether an existing category appears on POS, customer website, or both. */
+export async function updateCategoryChannel(
+  id: string,
+  channel: CategoryChannel,
+  user: string,
+): Promise<Category | undefined> {
+  const existing = await db.categories.get(id);
+  if (!existing) return undefined;
+  const cleanChannel: CategoryChannel =
+    channel === 'POS_ONLY' || channel === 'WEBSITE_ONLY' ? channel : 'BOTH';
+  const updated: Category = {
+    ...existing,
+    channel: cleanChannel === 'BOTH' ? undefined : cleanChannel,
+  };
+  await db.categories.put(updated);
+  await pushCategory(id);
+  await logAudit('CATEGORY_UPDATED', `Category "${existing.name}" channel set to ${cleanChannel}`, user);
+  return updated;
+}
+
+/** Items fall back to "Uncategorized" (and clear stale websiteCategoryId) rather than being deleted with their category. */
 export async function deleteCategory(id: string, user: string): Promise<number> {
   const category = await db.categories.get(id);
   if (!category) return 0;
   const affected = await db.menu.where('categoryId').equals(id).count();
   await db.categories.delete(id);
   await pushCategory(id);
+  if (typeof db.menu?.toArray === 'function') {
+    const allItems = await db.menu.toArray();
+    const clearedIds: string[] = [];
+    for (const item of allItems) {
+      if (item.websiteCategoryId === id) {
+        await db.menu.put({ ...item, websiteCategoryId: undefined });
+        clearedIds.push(item.id);
+      }
+    }
+    if (clearedIds.length) {
+      await Promise.all(clearedIds.map((itemId) => pushMenu(itemId)));
+    }
+  }
   await logAudit('CATEGORY_DELETED', `Category "${category.name}" deleted (${affected} items moved to Uncategorized)`, user);
   return affected;
 }
@@ -120,6 +171,8 @@ export interface MenuItemDraft {
   imageUrl?: string;
   description?: string;
   available?: boolean;
+  showOnWebsite?: boolean;
+  websiteCategoryId?: string;
   soldByWeight?: boolean;
   modifierGroups?: ModifierGroup[];
 }
@@ -137,6 +190,7 @@ export interface VariantDraftRow {
   recipes: RecipeDraft[];
   useCustomModifiers?: boolean;
   modifierGroups?: ModifierGroup[];
+  showOnWebsite?: boolean;
 }
 
 export interface VariantGroupInput {
@@ -145,6 +199,8 @@ export interface VariantGroupInput {
   categoryId: string;
   imageUrl?: string;
   sharedModifierGroups?: ModifierGroup[];
+  showOnWebsite?: boolean;
+  websiteCategoryId?: string;
   variants: VariantDraftRow[];
 }
 
@@ -161,6 +217,8 @@ export interface DealDraft {
   imageUrl?: string;
   description?: string;
   available?: boolean;
+  showOnWebsite?: boolean;
+  websiteCategoryId?: string;
   components: DealComponentInput[];
 }
 
@@ -233,6 +291,12 @@ export async function saveMenuItem(
     };
     if (draft.description !== undefined) merged.description = draft.description.trim();
     merged.available = draft.available ?? existing?.available ?? true;
+    const nextShow = draft.showOnWebsite !== undefined ? draft.showOnWebsite : existing?.showOnWebsite;
+    merged.showOnWebsite = nextShow !== false;
+    merged.websiteCategoryId =
+      draft.websiteCategoryId !== undefined
+        ? normalizeWebsiteCategoryOverride(draft.websiteCategoryId, draft.categoryId)
+        : normalizeWebsiteCategoryOverride(existing?.websiteCategoryId, draft.categoryId);
     merged.soldByWeight = draft.soldByWeight ? true : undefined;
 
     await db.menu.put(merged);
@@ -323,6 +387,7 @@ export async function saveDealItem(
     regularPrice = Math.round(rawRegular * 100) / 100;
     summary = formatDealSummary(dealItems);
     const customDesc = draft.description?.trim();
+    const nextDealShow = draft.showOnWebsite !== undefined ? draft.showOnWebsite : existing?.showOnWebsite;
     const baseRecord: MenuItem = {
       ...(existing ?? {}),
       id,
@@ -332,6 +397,11 @@ export async function saveDealItem(
       imageUrl: draft.imageUrl !== undefined ? draft.imageUrl.trim() : (existing?.imageUrl || ''),
       description: customDesc || `Includes: ${summary}`,
       available: draft.available ?? existing?.available ?? true,
+      showOnWebsite: nextDealShow !== false,
+      websiteCategoryId:
+        draft.websiteCategoryId !== undefined
+          ? normalizeWebsiteCategoryOverride(draft.websiteCategoryId, draft.categoryId)
+          : normalizeWebsiteCategoryOverride(existing?.websiteCategoryId, draft.categoryId),
       soldByWeight: undefined,
       isDeal: true,
       dealItems,
@@ -417,6 +487,17 @@ export async function saveVariantGroup(
         ? sanitizeModifierGroups(row.modifierGroups ?? [])
         : cleanedSharedModifiers;
 
+      const rowShow =
+        input.showOnWebsite === false
+          ? false
+          : row.showOnWebsite !== undefined
+            ? row.showOnWebsite !== false
+            : existing?.showOnWebsite !== false;
+      const nextWebCat =
+        input.websiteCategoryId !== undefined
+          ? normalizeWebsiteCategoryOverride(input.websiteCategoryId, input.categoryId)
+          : normalizeWebsiteCategoryOverride(existing?.websiteCategoryId, input.categoryId);
+
       const merged: MenuItem = {
         ...(existing ?? {}),
         id,
@@ -426,6 +507,8 @@ export async function saveVariantGroup(
         imageUrl: input.imageUrl !== undefined ? input.imageUrl.trim() : (existing?.imageUrl || ''),
         modifierGroups: nextModifiers.length > 0 ? nextModifiers : undefined,
         available: existing?.available ?? true,
+        showOnWebsite: rowShow,
+        websiteCategoryId: nextWebCat,
         soldByWeight: undefined,
         variantGroupId: groupId,
         variantGroupName: groupName,
@@ -588,6 +671,38 @@ export async function unbindVariantGroup(groupId: string, user: string): Promise
     user,
   );
   return pushedIds.length;
+}
+
+/** Quickly toggles Website visibility (`showOnWebsite`) for one dish or a variant group and pushes to Firestore. */
+export async function setMenuItemWebsiteVisibility(
+  itemIds: readonly string[],
+  showOnWebsite: boolean,
+  user: string,
+): Promise<number> {
+  const uniqueIds = [...new Set(itemIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  if (!uniqueIds.length) return 0;
+
+  const touchedIds: string[] = [];
+  const labels: string[] = [];
+  await db.transaction('rw', db.menu, async () => {
+    for (const id of uniqueIds) {
+      const existing = await db.menu.get(id);
+      if (!existing) continue;
+      await db.menu.put({ ...existing, showOnWebsite });
+      touchedIds.push(id);
+      labels.push(existing.variantGroupName || existing.name);
+    }
+  });
+
+  if (!touchedIds.length) return 0;
+  await Promise.all(touchedIds.map((id) => pushMenu(id)));
+  const summary = [...new Set(labels)].slice(0, 3).join(', ');
+  await logAudit(
+    'MENU_WEBSITE_VISIBILITY_UPDATED',
+    `${showOnWebsite ? 'Shown on Website' : 'Hidden from Website'}: ${summary} (${touchedIds.length} item${touchedIds.length === 1 ? '' : 's'})`,
+    user,
+  );
+  return touchedIds.length;
 }
 
 export async function deleteMenuItem(id: string, user: string, force = false): Promise<void> {

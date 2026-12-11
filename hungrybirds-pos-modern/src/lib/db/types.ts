@@ -229,10 +229,14 @@ export interface OnlineOrder {
   updatedAt?: string;
 }
 
+export type CategoryChannel = 'BOTH' | 'POS_ONLY' | 'WEBSITE_ONLY';
+
 export interface Category {
   id: string;
   name: string;
   order?: number;
+  /** Controls whether this category appears on POS, customer website, or both (default `'BOTH'`). */
+  channel?: CategoryChannel;
   updatedAt?: string;
 }
 
@@ -244,6 +248,10 @@ export interface MenuItem {
   imageUrl?: string;
   description?: string;
   available?: boolean;
+  /** Whether this item is published to the customer website (defaults `true` when omitted). */
+  showOnWebsite?: boolean;
+  /** Optional category override displayed on the customer website (defaults to `categoryId`). */
+  websiteCategoryId?: string;
   /** When true, `price` represents selling rate per kg and cashier enters item weight at POS. */
   soldByWeight?: boolean;
   /** True when this menu item is a fixed Deal / Combo bundling multiple menu dishes. */

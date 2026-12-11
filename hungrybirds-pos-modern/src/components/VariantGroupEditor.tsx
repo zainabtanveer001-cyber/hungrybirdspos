@@ -84,12 +84,14 @@ export function MultiVariantDishFields({
   groupName,
   variants,
   inventory,
+  groupShowOnWebsite = true,
   onChange,
   onRequestImport,
 }: {
   groupName: string;
   variants: VariantDraftRow[];
   inventory: InventoryItem[];
+  groupShowOnWebsite?: boolean;
   onChange: (next: VariantDraftRow[]) => void;
   onRequestImport?: (variantIndex: number) => void;
 }) {
@@ -111,7 +113,7 @@ export function MultiVariantDishFields({
       const existing = variants[idx];
       return existing
         ? { ...existing, label }
-        : { label, price: '', recipes: [], useCustomModifiers: false, modifierGroups: [] };
+        : { label, price: '', recipes: [], useCustomModifiers: false, modifierGroups: [], showOnWebsite: true };
     });
     if (variants.length > options.length) {
       for (const extra of variants.slice(options.length)) {
@@ -227,6 +229,17 @@ export function MultiVariantDishFields({
                 />
               </div>
 
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-gray-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={groupShowOnWebsite && row.showOnWebsite !== false}
+                  disabled={!groupShowOnWebsite}
+                  onChange={(e) => updateVariant(idx, { showOnWebsite: e.target.checked })}
+                  className="rounded accent-emerald-600 w-3.5 h-3.5 disabled:opacity-50"
+                />
+                <span>Show &quot;{titleLabel}&quot; on Website</span>
+              </label>
+
               <div className="bg-white rounded-xl border border-purple-100 p-2.5 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[10px] font-black uppercase tracking-wider text-gray-700">
@@ -317,7 +330,7 @@ export function MultiVariantDishFields({
         onClick={() =>
           onChange([
             ...variants,
-            { label: '', price: '', recipes: [], useCustomModifiers: false, modifierGroups: [] },
+            { label: '', price: '', recipes: [], useCustomModifiers: false, modifierGroups: [], showOnWebsite: true },
           ])
         }
         className="w-full py-2 rounded-xl border border-dashed border-purple-300 text-xs font-bold text-purple-800 bg-purple-50/40 hover:bg-purple-50 flex items-center justify-center gap-1 transition"

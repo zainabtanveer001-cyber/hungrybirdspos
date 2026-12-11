@@ -16,6 +16,7 @@ import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { buildMenuCards, formatVariantPriceRange, groupCartQty } from '../lib/variants';
 import type { MenuCardEntry, MenuVariantGroup } from '../lib/variants';
+import { isPosCategory } from '../lib/websiteCatalog';
 import type { Category, MenuItem, UserRole } from '../lib/db/types';
 import { FavoritesManagerModal } from './FavoritesManagerModal';
 
@@ -81,14 +82,17 @@ export function MenuGrid({
     return counts;
   }, [allCards]);
 
+  const posCategories = categories.filter(isPosCategory);
+
   const grouped = useMemo(() => {
     const query = search.trim();
     const matches = buildMenuCards(menu, query);
-    const known = new Set(categories.map((c) => c.id));
+    const visibleCats = categories.filter(isPosCategory);
+    const known = new Set(visibleCats.map((c) => c.id));
     const entryCategory = (entry: (typeof matches)[number]) =>
       entry.kind === 'group' ? entry.categoryId : entry.item.categoryId;
 
-    const groups = categories
+    const groups = visibleCats
       .filter((c) => query || selectedCategory === ALL || c.id === selectedCategory)
       .map((category) => ({
         category,
@@ -216,7 +220,7 @@ export function MenuGrid({
             active={selectedCategory === ALL}
             onClick={() => setUserSelectedCategory(ALL)}
           />
-          {categories.map((cat) => (
+          {posCategories.map((cat) => (
             <CategoryButton
               key={cat.id}
               label={cat.name}

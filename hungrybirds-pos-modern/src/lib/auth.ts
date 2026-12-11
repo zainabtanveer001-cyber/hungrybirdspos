@@ -309,6 +309,7 @@ export function signOut(): void {
 }
 
 export function readSession(): { id?: number; username: string; role: UserRole } | null {
+  if (typeof sessionStorage === 'undefined') return null;
   const raw = sessionStorage.getItem(SESSION_KEY);
   if (!raw) return null;
   try {

@@ -1,5 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CopyPlus, Download, ImagePlus, Layers, Pencil, Plus, Search, Trash2, Unlink, Upload, X, Cloud } from 'lucide-react';
+import {
+  Cloud,
+  CopyPlus,
+  Download,
+  Eye,
+  EyeOff,
+  Globe,
+  ImagePlus,
+  Layers,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Unlink,
+  Upload,
+  X,
+} from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
@@ -10,10 +26,19 @@ import {
   saveCategory,
   saveMenuItem,
   saveVariantGroup,
+  setMenuItemWebsiteVisibility,
   unbindVariantGroup,
+  updateCategoryChannel,
   usedInSales,
 } from '../lib/menu';
 import type { RecipeDraft, VariantDraftRow } from '../lib/menu';
+import {
+  CATEGORY_CHANNELS,
+  getCategoryChannel,
+  isPosCategory,
+  isWebsiteCategory,
+  resolveWebsiteVisibility,
+} from '../lib/websiteCatalog';
 import { buildMenuCards, createDefaultVariantRows, formatVariantDishName, formatVariantPriceRange } from '../lib/variants';
 import type { MenuVariantGroup } from '../lib/variants';
 import { buildRecipeSourceOptions, mergeImportedRecipes } from '../lib/recipeImport';
@@ -31,7 +56,7 @@ import type { DealMakerHandle } from './DealMakerSection';
 import { readSession } from '../lib/auth';
 import { hasOwnerPin, isValidPin, setOwnerPin } from '../lib/ownerPin';
 import { logAudit } from '../lib/audit';
-import type { Category, MenuItem, ModifierGroup, Recipe } from '../lib/db/types';
+import type { Category, CategoryChannel, MenuItem, ModifierGroup, Recipe } from '../lib/db/types';
 
 const INPUT = 'p-2.5 text-xs ring-1 ring-gray-200 rounded-xl bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 shadow-inner min-w-0';
 const PRIMARY = 'bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold px-3 py-2.5 rounded-xl';
@@ -43,9 +68,19 @@ interface Draft {
   categoryId: string;
   imageUrl: string;
   soldByWeight: boolean;
+  showOnWebsite: boolean;
+  websiteCategoryId: string;
 }
 
-const BLANK: Draft = { name: '', price: '', categoryId: '', imageUrl: '', soldByWeight: false };
+const BLANK: Draft = {
+  name: '',
+  price: '',
+  categoryId: '',
+  imageUrl: '',
+  soldByWeight: false,
+  showOnWebsite: true,
+  websiteCategoryId: '',
+};
 
 export function AdminSettingsModal({ username, notify, onClose }: {
   username: string;
@@ -58,6 +93,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
   const inventory = useLive(() => db.inventory.toArray(), []) ?? [];
 
   const [newCategory, setNewCategory] = useState('');
+  const [newCategoryChannel, setNewCategoryChannel] = useState<CategoryChannel>('BOTH');
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState<Draft>(BLANK);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -143,6 +179,12 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     }
   }
 
+  const categoriesById = new Map<string, Category>(categories.map((c) => [c.id, c]));
+  const posCategories = categories.filter((c) => isPosCategory(c) || c.id === draft.categoryId);
+  const websiteCategories = categories.filter(
+    (c) => isWebsiteCategory(c) || c.id === draft.websiteCategoryId,
+  );
+
   function startEdit(item: MenuItem) {
     setEditingId(item.id);
     setEditingGroupId(null);
@@ -151,9 +193,11 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     setDraft({
       name: item.name,
       price: String(item.price ?? ''),
-      categoryId: item.categoryId || categories[0]?.id || '',
+      categoryId: item.categoryId || posCategories[0]?.id || categories[0]?.id || '',
       imageUrl: item.imageUrl || '',
       soldByWeight: Boolean(item.soldByWeight),
+      showOnWebsite: item.showOnWebsite !== false,
+      websiteCategoryId: item.websiteCategoryId || '',
     });
     setRecipeRows((recipesByItem.get(item.id) || []).map((r) => ({ inventoryId: r.inventoryId, qtyRequired: String(r.qtyRequired) })));
     setDishModifierGroups(item.modifierGroups ? item.modifierGroups.map((g) => ({ ...g, options: [...(g.options || [])] })) : []);
@@ -163,12 +207,16 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     setEditingId(null);
     setEditingGroupId(group.groupId);
     setHasVariants(true);
+    const groupWebCat = group.variants.find((v) => v.websiteCategoryId)?.websiteCategoryId || '';
+    const groupAnyVisible = group.variants.some((v) => v.showOnWebsite !== false);
     setDraft({
       name: group.name,
       price: '',
-      categoryId: group.categoryId || categories[0]?.id || '',
+      categoryId: group.categoryId || posCategories[0]?.id || categories[0]?.id || '',
       imageUrl: group.imageUrl || '',
       soldByWeight: false,
+      showOnWebsite: groupAnyVisible,
+      websiteCategoryId: groupWebCat,
     });
     const sharedSource = group.variants.find((v) => !v.useCustomModifiers);
     setDishModifierGroups(
@@ -187,6 +235,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
           label,
           customName,
           price: String(v.price ?? ''),
+          showOnWebsite: v.showOnWebsite !== false,
           recipes: (recipesByItem.get(v.id) || []).map((r) => ({
             inventoryId: r.inventoryId,
             qtyRequired: String(r.qtyRequired),
@@ -202,12 +251,24 @@ export function AdminSettingsModal({ username, notify, onClose }: {
 
   async function addCategory() {
     try {
-      await saveCategory(newCategory, username);
+      await saveCategory(newCategory, username, newCategoryChannel);
       setNewCategory('');
+      setNewCategoryChannel('BOTH');
       notify('Category added.');
     } catch (err) {
       notify((err as Error).message);
     }
+  }
+
+  async function changeCategoryChannel(category: Category, channel: CategoryChannel) {
+    await updateCategoryChannel(category.id, channel, username);
+    const label = CATEGORY_CHANNELS.find((entry) => entry.value === channel)?.shortLabel || channel;
+    notify(`"${category.name}" set to ${label}.`);
+  }
+
+  async function toggleWebsiteVisibility(itemIds: string[], label: string, nextVisible: boolean) {
+    await setMenuItemWebsiteVisibility(itemIds, nextVisible, username);
+    notify(nextVisible ? `"${label}" is now visible on the Website.` : `"${label}" hidden from the Website (POS only).`);
   }
 
   async function removeCategory(category: Category) {
@@ -216,6 +277,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
     if (!window.confirm(`Delete category "${category.name}"?${warning}`)) return;
     await deleteCategory(category.id, username);
     if (draft.categoryId === category.id) setDraft((d) => ({ ...d, categoryId: '' }));
+    if (draft.websiteCategoryId === category.id) setDraft((d) => ({ ...d, websiteCategoryId: '' }));
     notify(`Category "${category.name}" deleted.`);
   }
 
@@ -229,6 +291,8 @@ export function AdminSettingsModal({ username, notify, onClose }: {
             categoryId: draft.categoryId,
             imageUrl: draft.imageUrl,
             sharedModifierGroups: dishModifierGroups,
+            showOnWebsite: draft.showOnWebsite,
+            websiteCategoryId: draft.websiteCategoryId,
             variants: variantRows,
           },
           username,
@@ -372,8 +436,8 @@ export function AdminSettingsModal({ username, notify, onClose }: {
         </section>
 
         <section className="p-3 rounded-xl border border-gray-200 bg-white space-y-2">
-          <SectionTitle>Food categories</SectionTitle>
-          <div className="flex gap-2">
+          <SectionTitle>Food categories (POS &amp; Website channels)</SectionTitle>
+          <div className="flex flex-wrap gap-2">
             <input
               type="text"
               value={newCategory}
@@ -381,8 +445,20 @@ export function AdminSettingsModal({ username, notify, onClose }: {
               onKeyDown={(e) => e.key === 'Enter' && addCategory()}
               placeholder="New category name"
               aria-label="New category name"
-              className={`${INPUT} flex-1`}
+              className={`${INPUT} flex-1 min-w-[150px]`}
             />
+            <select
+              value={newCategoryChannel}
+              onChange={(e) => setNewCategoryChannel(e.target.value as CategoryChannel)}
+              aria-label="New category channel"
+              className={INPUT}
+            >
+              {CATEGORY_CHANNELS.map((ch) => (
+                <option key={ch.value} value={ch.value}>
+                  {ch.label}
+                </option>
+              ))}
+            </select>
             <button type="button" onClick={addCategory} className={`${PRIMARY} flex items-center gap-1`}>
               <Plus className="w-3.5 h-3.5" aria-hidden /> Add
             </button>
@@ -391,19 +467,40 @@ export function AdminSettingsModal({ username, notify, onClose }: {
             <p className="text-[11px] text-gray-400 py-1">No categories yet — add one before creating dishes.</p>
           ) : (
             <div className="flex flex-wrap gap-1.5 pt-1">
-              {categories.map((category) => (
-                <span key={category.id} className="inline-flex items-center gap-1 bg-purple-100 text-purple-900 px-2 py-1 rounded-full text-[11px] font-bold">
-                  {category.name}
-                  <button
-                    type="button"
-                    onClick={() => removeCategory(category)}
-                    aria-label={`Delete category ${category.name}`}
-                    className="text-red-600 hover:text-red-800"
-                  >
-                    <X className="w-3 h-3" aria-hidden />
-                  </button>
-                </span>
-              ))}
+              {categories.map((category) => {
+                const channel = getCategoryChannel(category);
+                const pillTone =
+                  channel === 'POS_ONLY'
+                    ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                    : channel === 'WEBSITE_ONLY'
+                      ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                      : 'bg-purple-100 text-purple-900';
+                return (
+                  <span key={category.id} className={`inline-flex items-center gap-1.5 pl-2.5 pr-2 py-1 rounded-full text-[11px] font-bold ${pillTone}`}>
+                    <span>{category.name}</span>
+                    <select
+                      value={channel}
+                      onChange={(e) => void changeCategoryChannel(category, e.target.value as CategoryChannel)}
+                      aria-label={`Channel for ${category.name}`}
+                      className="text-[10px] font-semibold bg-white/90 border border-black/10 rounded-full px-1.5 py-0.5 text-gray-800 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                    >
+                      {CATEGORY_CHANNELS.map((ch) => (
+                        <option key={ch.value} value={ch.value}>
+                          {ch.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => removeCategory(category)}
+                      aria-label={`Delete category ${category.name}`}
+                      className="text-red-600 hover:text-red-800"
+                    >
+                      <X className="w-3 h-3" aria-hidden />
+                    </button>
+                  </span>
+                );
+              })}
             </div>
           )}
         </section>
@@ -451,11 +548,54 @@ export function AdminSettingsModal({ username, notify, onClose }: {
               aria-label="Dish category"
               className={INPUT}
             >
-              <option value="">Select category...</option>
-              {categories.map((c) => (
+              <option value="">Select POS category...</option>
+              {posCategories.map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </select>
+          </div>
+
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.showOnWebsite}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setDraft({ ...draft, showOnWebsite: checked });
+                    if (checked && hasVariants && variantRows.every((v) => v.showOnWebsite === false)) {
+                      setVariantRows((rows) => rows.map((v) => ({ ...v, showOnWebsite: true })));
+                    }
+                  }}
+                  aria-label="Show dish on website"
+                  className="rounded accent-emerald-600 w-4 h-4"
+                />
+                <Globe className="w-3.5 h-3.5 text-emerald-700" aria-hidden />
+                <span>Show on Website</span>
+              </label>
+              <select
+                value={draft.websiteCategoryId}
+                onChange={(e) => setDraft({ ...draft, websiteCategoryId: e.target.value })}
+                aria-label="Website category"
+                className={`${INPUT} sm:min-w-[220px]`}
+              >
+                <option value="">Website Category: Same as POS category</option>
+                {websiteCategories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                    {getCategoryChannel(c) === 'WEBSITE_ONLY' ? ' (Website Only)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {draft.showOnWebsite &&
+              !draft.websiteCategoryId &&
+              getCategoryChannel(categoriesById.get(draft.categoryId)) === 'POS_ONLY' && (
+                <p className="text-[11px] font-medium text-amber-800">
+                  Selected POS category is POS Only — choose a Website Category above to publish this dish online.
+                </p>
+              )}
           </div>
 
           <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 cursor-pointer">
@@ -557,6 +697,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
               groupName={draft.name}
               variants={variantRows}
               inventory={inventory}
+              groupShowOnWebsite={draft.showOnWebsite}
               onChange={setVariantRows}
               onRequestImport={(variantIndex) => setImportTarget({ kind: 'variant', index: variantIndex })}
             />
@@ -663,6 +804,10 @@ export function AdminSettingsModal({ username, notify, onClose }: {
               {menuCards.map((entry) => {
                 if (entry.kind === 'group') {
                   const isConfirmingUnbind = confirmUnbindGroupId === entry.groupId;
+                  const visList = entry.variants.map((v) => resolveWebsiteVisibility(v, categoriesById));
+                  const visibleCount = visList.filter((v) => v.visible).length;
+                  const anyVisible = visibleCount > 0;
+                  const overriddenVis = visList.find((v) => v.isOverridden);
                   return (
                     <li
                       key={entry.groupId}
@@ -677,11 +822,27 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                           </div>
                         )}
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-gray-800 truncate flex items-center gap-1.5">
+                          <p className="text-xs font-bold text-gray-800 truncate flex items-center gap-1.5 flex-wrap">
                             <span className="truncate">{entry.name}</span>
                             <span className="inline-flex items-center gap-0.5 text-[9px] font-bold uppercase bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded-full shrink-0">
                               <Layers className="w-2.5 h-2.5" aria-hidden /> {entry.variants.length} variants
                             </span>
+                            <span
+                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                                anyVisible ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'
+                              }`}
+                            >
+                              {visibleCount === entry.variants.length
+                                ? 'Website'
+                                : anyVisible
+                                  ? `Web ${visibleCount}/${entry.variants.length}`
+                                  : 'POS Only'}
+                            </span>
+                            {overriddenVis && (
+                              <span className="text-[9px] font-bold bg-sky-100 text-sky-900 px-1.5 py-0.5 rounded-full shrink-0">
+                                Web Cat: {overriddenVis.effectiveCategoryName}
+                              </span>
+                            )}
                           </p>
                           <p className="text-[10px] text-gray-600 tabular-nums">
                             {formatVariantPriceRange(entry.minPrice, entry.maxPrice, formatAmount)}
@@ -711,6 +872,27 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                             <>
                               <button
                                 type="button"
+                                onClick={() =>
+                                  void toggleWebsiteVisibility(
+                                    entry.variants.map((v) => v.id),
+                                    entry.name,
+                                    !anyVisible,
+                                  )
+                                }
+                                aria-label={
+                                  anyVisible ? `Hide ${entry.name} on website` : `Show ${entry.name} on website`
+                                }
+                                title={anyVisible ? 'Hide from website' : 'Show on website'}
+                                className={`px-2 py-1.5 rounded-lg border ${
+                                  anyVisible
+                                    ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                                    : 'bg-gray-50 hover:bg-gray-100 text-gray-600 border-gray-200'
+                                }`}
+                              >
+                                {anyVisible ? <Eye className="w-3.5 h-3.5" aria-hidden /> : <EyeOff className="w-3.5 h-3.5" aria-hidden />}
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => startEditGroup(entry)}
                                 aria-label={`Edit variant card ${entry.name}`}
                                 className="bg-amber-50 hover:bg-amber-100 text-amber-700 px-2 py-1.5 rounded-lg"
@@ -734,6 +916,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 pl-12">
                         {entry.variants.map((variant) => {
                           const lines = recipesByItem.get(variant.id) || [];
+                          const vVis = resolveWebsiteVisibility(variant, categoriesById);
                           return (
                             <div
                               key={variant.id}
@@ -741,6 +924,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                             >
                               <span className="font-semibold text-gray-800 truncate">
                                 {variant.variantLabel || variant.name}
+                                {!vVis.visible ? ' (POS Only)' : ''}
                               </span>
                               <span className="text-gray-500 shrink-0 tabular-nums">
                                 {formatAmount(variant.price)} · {lines.length} ing.
@@ -756,6 +940,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
 
                 const item = entry.item;
                 const lines = recipesByItem.get(item.id) || [];
+                const vis = resolveWebsiteVisibility(item, categoriesById);
                 return (
                   <li key={item.id} className="p-2.5 bg-white rounded-xl border border-gray-200 flex items-center gap-2">
                     {item.imageUrl ? (
@@ -766,7 +951,7 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-gray-800 truncate flex items-center gap-1.5">
+                      <p className="text-xs font-bold text-gray-800 truncate flex items-center gap-1.5 flex-wrap">
                         <span className="truncate">{item.name}</span>
                         {item.isDeal && (
                           <span className="text-[9px] font-bold uppercase bg-purple-100 text-purple-900 px-1.5 py-0.5 rounded-full shrink-0">
@@ -776,6 +961,25 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                         {item.soldByWeight && (
                           <span className="text-[9px] font-bold uppercase bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded-full shrink-0">
                             Per kg
+                          </span>
+                        )}
+                        <span
+                          title={
+                            vis.reason === 'pos_only_category'
+                              ? 'Hidden because POS category is POS Only'
+                              : vis.reason === 'item_hidden'
+                                ? 'Hidden on Website'
+                                : 'Visible on Website'
+                          }
+                          className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                            vis.visible ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'
+                          }`}
+                        >
+                          {vis.visible ? 'Website' : 'POS Only'}
+                        </span>
+                        {vis.isOverridden && (
+                          <span className="text-[9px] font-bold bg-sky-100 text-sky-900 px-1.5 py-0.5 rounded-full shrink-0">
+                            Web Cat: {vis.effectiveCategoryName}
                           </span>
                         )}
                       </p>
@@ -793,6 +997,21 @@ export function AdminSettingsModal({ username, notify, onClose }: {
                       </p>
                     </div>
                     <div className="flex gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void toggleWebsiteVisibility([item.id], item.name, item.showOnWebsite === false)}
+                        aria-label={
+                          item.showOnWebsite === false ? `Show ${item.name} on website` : `Hide ${item.name} on website`
+                        }
+                        title={item.showOnWebsite === false ? 'Show on website' : 'Hide from website'}
+                        className={`px-2 py-1.5 rounded-lg border ${
+                          vis.visible
+                            ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                            : 'bg-gray-50 hover:bg-gray-100 text-gray-600 border-gray-200'
+                        }`}
+                      >
+                        {item.showOnWebsite === false ? <EyeOff className="w-3.5 h-3.5" aria-hidden /> : <Eye className="w-3.5 h-3.5" aria-hidden />}
+                      </button>
                       <button
                         type="button"
                         onClick={() => (item.isDeal ? dealMakerRef.current?.editDeal(item) : startEdit(item))}

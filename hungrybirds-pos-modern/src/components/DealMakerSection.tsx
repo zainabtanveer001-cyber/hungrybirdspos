@@ -24,6 +24,12 @@ import {
 } from '../lib/deals';
 import { formatAmount } from '../lib/format';
 import { compressImageFile, saveCategory, saveDealItem } from '../lib/menu';
+import {
+  getCategoryChannel,
+  isPosCategory,
+  isWebsiteCategory,
+  resolveWebsiteVisibility,
+} from '../lib/websiteCatalog';
 import type {
   Category,
   DealComponent,
@@ -36,8 +42,9 @@ const INPUT =
   'p-2.5 text-xs ring-1 ring-gray-200 rounded-xl bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 shadow-inner min-w-0';
 
 function defaultDealsCategoryId(categories: readonly Category[]): string {
-  const match = categories.find((c) => /^deals?$/i.test(c.name.trim()));
-  return match?.id || categories[0]?.id || '';
+  const posCats = categories.filter(isPosCategory);
+  const match = posCats.find((c) => /^deals?$/i.test(c.name.trim()));
+  return match?.id || posCats[0]?.id || categories[0]?.id || '';
 }
 
 function formatNumInput(value: number): string {
@@ -91,6 +98,8 @@ export function DealMakerSection({
   const [editingDealLabel, setEditingDealLabel] = useState(initialDeal?.name ?? '');
   const [dealName, setDealName] = useState(initialDeal?.name || '');
   const [categoryId, setCategoryId] = useState(initialDeal?.categoryId || '');
+  const [showOnWebsite, setShowOnWebsite] = useState(initialDeal?.showOnWebsite !== false);
+  const [websiteCategoryId, setWebsiteCategoryId] = useState(initialDeal?.websiteCategoryId || '');
   const [imageUrl, setImageUrl] = useState(initialDeal?.imageUrl || '');
   const [description, setDescription] = useState(
     initialDeal?.description && initialDeal.description !== initAutoDesc ? initialDeal.description : '',
@@ -111,6 +120,7 @@ export function DealMakerSection({
 
   const menuById = new Map<string, MenuItem>(menu.map((m) => [m.id, m]));
   const categoryNameById = new Map<string, string>(categories.map((c) => [c.id, c.name]));
+  const categoriesById = new Map<string, Category>(categories.map((c) => [c.id, c]));
   const inventoryById = new Map<string, InventoryItem>(inventory.map((i) => [i.id, i]));
   const recipeCountByMenu = new Map<string, number>();
   for (const r of recipes) {
@@ -149,6 +159,8 @@ export function DealMakerSection({
     setEditingDealLabel(deal.name || '');
     setDealName(deal.name || '');
     setCategoryId(deal.categoryId || '');
+    setShowOnWebsite(deal.showOnWebsite !== false);
+    setWebsiteCategoryId(deal.websiteCategoryId || '');
     setImageUrl(deal.imageUrl || '');
     const autoDesc = `Includes: ${formatDealSummary(loadedComps)}`;
     setDescription(deal.description === autoDesc ? '' : (deal.description || ''));
@@ -164,6 +176,8 @@ export function DealMakerSection({
     setEditingDealLabel('');
     setDealName('');
     setCategoryId(defaultDealsCategoryId(categories));
+    setShowOnWebsite(true);
+    setWebsiteCategoryId('');
     setImageUrl('');
     setDescription('');
     setComponents([]);
@@ -326,6 +340,8 @@ export function DealMakerSection({
           name: dealName,
           price: dealPriceText,
           categoryId: effectiveCategoryId,
+          showOnWebsite,
+          websiteCategoryId,
           imageUrl,
           description,
           components: components.map((c) => ({
@@ -433,11 +449,13 @@ export function DealMakerSection({
                 className={`${INPUT} flex-1`}
               >
                 <option value="">Select category...</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                {categories
+                  .filter((c) => isPosCategory(c) || c.id === categoryId)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
               </select>
               {!hasDealsCategory && (
                 <button
@@ -460,6 +478,44 @@ export function DealMakerSection({
             aria-label="Deal description"
             className={`${INPUT} w-full`}
           />
+
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showOnWebsite}
+                  onChange={(e) => setShowOnWebsite(e.target.checked)}
+                  aria-label="Show deal on website"
+                  className="rounded accent-emerald-600 w-4 h-4"
+                />
+                <span>Show Deal on Website</span>
+              </label>
+              <select
+                value={websiteCategoryId}
+                onChange={(e) => setWebsiteCategoryId(e.target.value)}
+                aria-label="Deal website category"
+                className={`${INPUT} sm:min-w-[200px]`}
+              >
+                <option value="">Same as POS category (default)</option>
+                {categories
+                  .filter((c) => isWebsiteCategory(c) || c.id === websiteCategoryId)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {getCategoryChannel(c) === 'WEBSITE_ONLY' ? ' (Website Only)' : ''}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            {showOnWebsite &&
+              !websiteCategoryId &&
+              getCategoryChannel(categoriesById.get(categoryId || defaultDealsCategoryId(categories))) === 'POS_ONLY' && (
+                <p className="text-[11px] font-medium text-amber-800">
+                  Selected POS category is POS Only — choose a Website category above to publish this deal online.
+                </p>
+              )}
+          </div>
 
           <div className="flex flex-col sm:flex-row gap-2">
             <button
@@ -842,6 +898,7 @@ export function DealMakerSection({
               parsedTargetMargin,
             );
             const isConfirming = confirmDeleteId === deal.id;
+            const vis = resolveWebsiteVisibility(deal, categoriesById);
             return (
               <li
                 key={deal.id}
@@ -853,6 +910,18 @@ export function DealMakerSection({
                     <span className="px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-900 text-[9px] font-black uppercase">
                       Deal
                     </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                        vis.visible ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'
+                      }`}
+                    >
+                      {vis.visible ? 'Website ON' : 'POS Only'}
+                    </span>
+                    {vis.isOverridden && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-900 text-[9px] font-bold">
+                        Web Cat: {vis.effectiveCategoryName}
+                      </span>
+                    )}
                     <span
                       className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold tabular-nums ${
                         dealMetrics.status === 'loss'
