@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-12] Direct Edit Button on Recent Sales Cards (Slice 50)
+- **One-Click Order Re-open with RBAC & Overwrite Safety (`src/components/RecentSalesPanel.tsx`, `src/App.tsx`, `tests/recentSalesUi.test.tsx`):** Added an Owner/Manager-only `Edit` button directly on active non-fully-refunded Recent Sales cards calling a shared `handleReopenSale()` handler in `App.tsx`, complete with inline non-empty-cart overwrite confirmation, `OwnerPinModal` authorization for Managers, mobile scroll-to-cart, and strict hiding for `CASHIER` / `WAITER`.
+
 ## [2026-12-12] Informative & Expandable Recent Sales Panel (Slice 49)
 - **Full-Width Order Cards, Filters & Expandable Details (`src/lib/recentSales.ts`, `src/components/RecentSalesPanel.tsx`, `src/App.tsx`, `tests/recentSales.test.ts`, `tests/recentSalesUi.test.tsx`):** Upgraded Recent Sales to span the full workspace width above Live Stock with the latest `15` active orders, `All` / `Dine In` / `Takeaway` / `Delivery` quick filter pills, at-a-glance cards (Order #, time, order type/table, `Website` & delivery status, item preview, customer name & phone, payment badge, staff name, `Share`, `Reprint`, and `Details` expand/collapse), and full itemized/charge/payment/refund breakdowns while preserving Blind Cash Close (zero rupee amounts shown to `CASHIER` / `WAITER`) and Owner-only Instant Price variance visibility.
 
