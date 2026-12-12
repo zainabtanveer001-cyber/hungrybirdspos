@@ -364,12 +364,6 @@ export interface LoyaltyReward {
   updatedAt?: string;
 }
 
-export interface LoyaltySettings {
-  earnRate: number;
-  key?: string;
-  value: string;
-}
-
 export interface Waiter {
   id: string;
   name: string;

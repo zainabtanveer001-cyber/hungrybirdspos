@@ -69,13 +69,6 @@ export async function getShiftStockDeltas(): Promise<Record<string, number>> {
   }
 }
 
-export async function recordShiftStockDelta(inventoryId: string, stockChange: number): Promise<void> {
-  if (!inventoryId || !Number.isFinite(stockChange) || stockChange === 0) return;
-  const current = await getShiftStockDeltas();
-  const updated = applyStockDelta(current, inventoryId, stockChange);
-  await db.settings.put({ key: SHIFT_STOCK_DELTAS_KEY, value: JSON.stringify(updated) });
-}
-
 export async function clearShiftStockDeltas(): Promise<void> {
   await db.settings.delete(SHIFT_STOCK_DELTAS_KEY);
 }

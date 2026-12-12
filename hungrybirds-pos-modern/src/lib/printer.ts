@@ -145,9 +145,6 @@ const USB_PRINTER_KEY = 'usbPrinterIds';
 
 // Common BLE service/characteristic UUIDs for ESC/POS thermal printers
 // (Xprinter, Goojprt, MTP-II, PT-210, Rongta, Sunmi, HM-10/HM-16, ISSC, Nordic UART, Star).
-export const PRINTER_SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
-export const PRINTER_CHARACTERISTIC = '0000ffe1-0000-1000-8000-00805f9b34fb';
-
 export const PRINTER_SERVICES: string[] = [
   '000018f0-0000-1000-8000-00805f9b34fb',
   '0000ffe0-0000-1000-8000-00805f9b34fb',
@@ -262,10 +259,6 @@ export function getPrinterDevice(): BluetoothDeviceLike | null {
 
 export function getUsbPrinterDevice(): UsbDeviceLike | null {
   return activeUsbDevice;
-}
-
-export function setUsbPrinterDevice(device: UsbDeviceLike | null): void {
-  activeUsbDevice = device;
 }
 
 const USB_ACCESS_DENIED_MESSAGE =

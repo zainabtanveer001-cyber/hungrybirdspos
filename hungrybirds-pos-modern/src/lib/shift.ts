@@ -14,15 +14,9 @@ import type { Expense, InventoryItem, MenuItem, Recipe, Sale } from './db/types'
 
 const SHIFT_START = 'shiftStartTime';
 const OPENING_CASH = 'shiftOpeningCash';
-export const CLOSED_SHIFT_MANUAL_COSTS_KEY = 'closedShiftManualCosts';
 export const CLOSED_SHIFT_REPORTS_KEY = 'closedShiftReports';
 
 export const PKR_DENOMINATIONS = [5000, 1000, 500, 100, 50, 20, 10] as const;
-
-export interface ClosedShiftManualCost {
-  closedAt: string;
-  cost: number;
-}
 
 export interface BlindCloseInput {
   countedCash: number;
@@ -160,17 +154,6 @@ export async function getClosedShiftReports(): Promise<ClosedShiftRecord[]> {
   try {
     const parsed = typeof stored.value === 'string' ? JSON.parse(stored.value) : stored.value;
     return Array.isArray(parsed) ? (parsed as ClosedShiftRecord[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-export async function getClosedShiftManualCosts(): Promise<ClosedShiftManualCost[]> {
-  const stored = await db.settings.get(CLOSED_SHIFT_MANUAL_COSTS_KEY);
-  if (!stored?.value) return [];
-  try {
-    const parsed = typeof stored.value === 'string' ? JSON.parse(stored.value) : stored.value;
-    return Array.isArray(parsed) ? (parsed as ClosedShiftManualCost[]) : [];
   } catch {
     return [];
   }
