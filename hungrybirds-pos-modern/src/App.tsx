@@ -29,6 +29,12 @@ import { formatAmount } from './lib/format';
 import { MIN_DELIVERY_ORDER, recordSale, reopenSale, verifyStock } from './lib/sales';
 import { printReceipt, shareReceipt } from './lib/receipt';
 import { getPrinterSettings, restorePrinterDevice } from './lib/printer';
+import {
+  PIN_PROTECTED_SCREENS,
+  getPinPromptForScreen,
+  requiresOwnerPinForScreen,
+} from './lib/pinProtectedScreens';
+import type { PinProtectedScreen } from './lib/pinProtectedScreens';
 import { LoginScreen } from './components/LoginScreen';
 import { Sidebar } from './components/Sidebar';
 import { MenuGrid } from './components/MenuGrid';
@@ -113,6 +119,7 @@ function App() {
   const [openingCashOpen, setOpeningCashOpen] = useState(false);
   const [blindCloseOpen, setBlindCloseOpen] = useState(false);
   const [pinForSalesHistory, setPinForSalesHistory] = useState(false);
+  const [pendingPinScreen, setPendingPinScreen] = useState<PinProtectedScreen | null>(null);
   const [shiftSummaryOpen, setShiftSummaryOpen] = useState(false);
   const [activityLogOpen, setActivityLogOpen] = useState(false);
   const [printerOpen, setPrinterOpen] = useState(false);
@@ -467,6 +474,45 @@ function App() {
     return <LoginScreen onSignedIn={(user: User) => setSession({ username: user.username, role: user.role })} />;
   }
 
+  function openPinProtectedScreen(screen: PinProtectedScreen) {
+    switch (screen) {
+      case 'salesAnalytics':
+        setAnalyticsOpen(true);
+        break;
+      case 'profitLoss':
+        setPnlOpen(true);
+        break;
+      case 'shiftSummary':
+        setShiftSummaryOpen(true);
+        break;
+      case 'expenses':
+        setExpensesOpen(true);
+        break;
+    }
+  }
+
+  function requestPinProtectedScreen(screen: PinProtectedScreen) {
+    if (!session) return;
+    if (requiresOwnerPinForScreen(screen, session.role)) {
+      setPendingPinScreen(screen);
+    } else {
+      openPinProtectedScreen(screen);
+    }
+  }
+
+  function handleLogout() {
+    signOut();
+    setSession(null);
+    resetOrder();
+    setPendingPinScreen(null);
+    setAnalyticsOpen(false);
+    setPnlOpen(false);
+    setShiftSummaryOpen(false);
+    setExpensesOpen(false);
+    setPinForSalesHistory(false);
+    setSalesOpen(false);
+  }
+
   async function handleReopenSale(sale: Sale) {
     if (!session) return;
     await reopenSale(sale, session.username);
@@ -593,11 +639,7 @@ function App() {
           </span>
           <button
             type="button"
-            onClick={() => {
-              signOut();
-              setSession(null);
-              resetOrder();
-            }}
+            onClick={handleLogout}
             aria-label="Logout"
             className="bg-white hover:bg-red-50 text-[#000000] hover:text-red-700 border border-[#788991] px-2.5 sm:px-4 h-9 rounded-[8px] text-xs font-medium transition flex items-center gap-1 sm:gap-1.5 shrink-0"
           >
@@ -612,11 +654,7 @@ function App() {
           username={session.username}
           open={navOpen}
           onClose={() => setNavOpen(false)}
-          onSignOut={() => {
-            signOut();
-            setSession(null);
-            resetOrder();
-          }}
+          onSignOut={handleLogout}
           onOpenKds={() => setKdsOpen(true)}
           onOpenHeldOrders={() => setHeldOpen(true)}
           onOpenDeliveries={() => setDeliveriesOpen(true)}
@@ -630,13 +668,13 @@ function App() {
           }}
           onOpenInventory={() => setInventoryOpen(true)}
           onOpenSuppliers={() => setSuppliersOpen(true)}
-          onOpenExpenses={() => setExpensesOpen(true)}
-          onOpenAnalytics={() => setAnalyticsOpen(true)}
-          onOpenPnl={() => setPnlOpen(true)}
+          onOpenExpenses={() => requestPinProtectedScreen('expenses')}
+          onOpenAnalytics={() => requestPinProtectedScreen('salesAnalytics')}
+          onOpenPnl={() => requestPinProtectedScreen('profitLoss')}
           onOpenStaff={() => setStaffOpen(true)}
           onOpenOpeningCash={() => setOpeningCashOpen(true)}
           onOpenBlindClose={() => setBlindCloseOpen(true)}
-          onOpenShiftSummary={() => setShiftSummaryOpen(true)}
+          onOpenShiftSummary={() => requestPinProtectedScreen('shiftSummary')}
           onOpenActivityLog={() => setActivityLogOpen(true)}
           onOpenPrinter={() => setPrinterOpen(true)}
           onOpenAdmin={() => setAdminOpen(true)}
@@ -943,6 +981,20 @@ function App() {
           onAuthorized={() => {
             setPinForSalesHistory(false);
             setSalesOpen(true);
+          }}
+        />
+      )}
+
+      {pendingPinScreen && (
+        <OwnerPinModal
+          action={getPinPromptForScreen(pendingPinScreen)}
+          onClose={() => setPendingPinScreen(null)}
+          onAuthorized={() => {
+            const target = pendingPinScreen;
+            const meta = PIN_PROTECTED_SCREENS[target];
+            setPendingPinScreen(null);
+            void logAudit(meta.auditAction, `Unlocked ${meta.label} with Owner PIN`, session.username);
+            openPinProtectedScreen(target);
           }}
         />
       )}
