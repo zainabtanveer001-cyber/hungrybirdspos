@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-13] Per-Ingredient Custom Low-Stock Thresholds (Slice 54)
+- **Custom Ingredient Alert Limits & Relative Urgency (`src/lib/inventory.ts`, `src/lib/backup.ts`, `src/components/InventoryModal.tsx`, `src/components/LowStockBanner.tsx`, `src/components/LiveStockPanel.tsx`, `tests/lowStock.test.ts`, `tests/lowStockUi.test.tsx`):** Added `hasCustomLowStockThreshold()` and `getEffectiveLowStockThreshold()` so individual raw items can specify their own `Warn below` limit (falling back to global `Default warn below`, default `5`), ranked alerts by `stock / effectiveLimit` ratio, preserved `lowStockThreshold` in backup imports and CSV exports (`Warn Below`), and displayed item-specific limits on warning chips and inventory rows (`LOW (< 25)`).
+
 ## [2026-12-13] Red Inventory Highlight & Low-Stock Warning System (Slice 53)
 - **Low-Stock Rules Below Threshold (`src/lib/inventory.ts`, `src/hooks/useLowStockAlert.ts`):** Added `isLowStockItem()`, `getStockAlertLevel()`, `getLowStockItems()`, `sortInventoryByUrgency()`, `detectLowStockCrossings()`, and `useLowStockAlert()` so ingredients strictly below `lowStockThreshold` (default `5`) trigger instant live toast warnings on stock drops as well as persistent low-stock lists for Owners and Managers.
 - **Red Sidebar Tab, POS Alert Banner & Modal Breakdown (`src/components/LowStockBanner.tsx`, `src/components/Sidebar.tsx`, `src/components/InventoryModal.tsx`, `src/components/LiveStockPanel.tsx`, `src/App.tsx`, `tests/lowStock.test.ts`, `tests/lowStockUi.test.tsx`):** Highlighted `Inventory` in red with pulsing low-stock count pill, added persistent red `LowStockBanner` listing exact low items and quantities above the menu grid with 1-click `Open Inventory` filtered to low stock, upgraded `InventoryModal` with red urgency rows, clickable summary pills, `All` / `Low Stock` filter tabs, and aligned `LiveStockPanel` (`< 5` + header red count).

@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 53 (Red Inventory & Low-Stock Warning System)
+- **Current Phase:** Phase 3 Complete — Slice 54 (Per-Ingredient Custom Low-Stock Alert Thresholds)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-13
 
@@ -173,10 +173,14 @@
   - **Strictly-Below-Threshold Engine & Live Watcher (`src/lib/inventory.ts`, `src/hooks/useLowStockAlert.ts`):** Added `isLowStockItem()`, `getStockAlertLevel()` (`'out' | 'low' | 'ok'`), `getLowStockItems()`, `sortInventoryByUrgency()`, `formatLowStockItemSummary()`, `detectLowStockCrossings()`, and `formatLowStockToastMessage()` (triggering strictly `< threshold`, default `5`, so `5` is OK and `< 5` warns), plus `useLowStockAlert()` firing instant toast warnings whenever sales or adjustments drop an ingredient below threshold or to `0`.
   - **Red Sidebar Badge, Workspace Banner & Inventory Modal Filters (`src/components/LowStockBanner.tsx`, `src/components/Sidebar.tsx`, `src/components/InventoryModal.tsx`, `src/components/LiveStockPanel.tsx`, `src/App.tsx`):** Highlighted Sidebar `Inventory` in red with pulsing exact low-stock count pill and mobile menu dot for `OWNER`/`MANAGER`, added a persistent red `LowStockBanner` listing exact item names and remaining quantities with 1-click `Open Inventory` (`initialFilter="low"`), added an in-modal red low-stock summary card, `All` / `Low Stock` filter pills, urgency sorting, and `OUT OF STOCK` / `LOW (< threshold)` row styling in `InventoryModal` + `LiveStockPanel` (`< 5` aligned + header red badge).
   - Added 8 unit & SSR regression tests across `tests/lowStock.test.ts` (4) and `tests/lowStockUi.test.tsx` (4).
+- **Slice 54 — Per-Ingredient Custom Low-Stock Alert Thresholds:**
+  - **Per-Item Limit Resolution & Relative Urgency (`src/lib/inventory.ts`, `src/lib/backup.ts`):** Added `hasCustomLowStockThreshold()`, `getEffectiveLowStockThreshold()`, and `formatCompactStockQty()` so individual ingredients can override the global `Default warn below` limit (for example `25` pcs for Burger Buns or `2.5` kg for Masala while leaving others on default `5`); updated urgency sorting (`stock / effectiveLimit` ratio), live crossing notifications, and backup import validation (`sanitizeTableRows`).
+  - **Inventory Modal, Banner & Live Stock Clarity (`src/components/InventoryModal.tsx`, `src/components/LowStockBanner.tsx`, `src/components/LiveStockPanel.tsx`):** Added editable `Warn below` inputs in Add & Edit rows (clearing reverts cleanly to global default and syncs to Firestore), `Warn Below` CSV column, and per-item limit callouts (`LOW (< 25)` / `20 pcs (< 25)`) in alerts without mislabeling mixed limits.
+  - Expanded `tests/lowStock.test.ts` (5 tests) and `tests/lowStockUi.test.tsx` (5 tests).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **48 passed (48)** test files, **263 passed (263)** tests (`14.62s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2025 modules transformed.`, built in `2.63s`).
+- `cd hungrybirds-pos-modern && npm test` → **48 passed (48)** test files, **265 passed (265)** tests (`18.37s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2025 modules transformed.`, built in `3.70s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `147` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
@@ -192,7 +196,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 263 Vitest unit & regression tests
+npm test          # Run 265 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
