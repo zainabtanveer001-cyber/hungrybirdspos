@@ -3,10 +3,13 @@ import { AlertTriangle, Download, Plus, Search, Trash2 } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import {
+  formatCompactStockQty,
   formatLowStockItemSummary,
+  getEffectiveLowStockThreshold,
   getLowStockItems,
   getLowStockThreshold,
   getStockAlertLevel,
+  hasCustomLowStockThreshold,
   isLowStockItem,
   newInventoryId,
   normalizeQuantity,
@@ -20,7 +23,9 @@ import { downloadCsv, datedFilename } from '../lib/export';
 import { Modal } from './Modal';
 import type { InventoryItem } from '../lib/db/types';
 
-const BLANK = { name: '', stock: '', unit: '', cost: '' };
+type EditableField = 'name' | 'stock' | 'unit' | 'cost' | 'lowStockThreshold';
+
+const BLANK = { name: '', stock: '', unit: '', cost: '', lowStockThreshold: '' };
 
 export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
   onClose: () => void;
@@ -32,10 +37,11 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'low'>(initialFilter);
   const [draft, setDraft] = useState(BLANK);
-  const [editing, setEditing] = useState<Record<string, Partial<InventoryItem>>>({});
+  const [editing, setEditing] = useState<Record<string, Partial<Record<EditableField, string>>>>({});
   const [threshold, setThreshold] = useState<string | null>(null);
 
   const lowStockItems = getLowStockItems(items, savedThreshold);
+  const hasCustomLow = lowStockItems.some(hasCustomLowStockThreshold);
   const outOfStockCount = lowStockItems.filter((i) => roundStockQty(Number(i.stock) || 0) <= 0).length;
   const query = search.trim().toLowerCase();
   const filtered = sortInventoryByUrgency(
@@ -49,6 +55,8 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
   async function add() {
     const stock = normalizeQuantity(draft.stock);
     const cost = draft.cost.trim() ? normalizeQuantity(draft.cost) : 0;
+    const rawWarn = draft.lowStockThreshold.trim();
+    const customWarn = rawWarn ? normalizeQuantity(rawWarn) : undefined;
     if (!draft.name.trim() || stock === null) {
       notify('Enter an ingredient name and a valid stock quantity.');
       return;
@@ -57,14 +65,20 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
       notify('Cost must be a non-negative number.');
       return;
     }
+    if (customWarn === null) {
+      notify('Warn-below limit must be a non-negative number.');
+      return;
+    }
     const id = newInventoryId();
-    await db.inventory.put({
+    const record: InventoryItem = {
       id,
       name: draft.name.trim(),
       stock,
       unit: draft.unit.trim() || 'pcs',
       cost,
-    });
+      ...(customWarn !== undefined ? { lowStockThreshold: roundStockQty(customWarn) } : {}),
+    };
+    await db.inventory.put(record);
     pushInventory(id);
     setDraft(BLANK);
     notify('Ingredient added.');
@@ -76,6 +90,13 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
     const stock = normalizeQuantity(patch.stock ?? item.stock);
     const rawCost = patch.cost !== undefined ? String(patch.cost).trim() : String(item.cost ?? '');
     const cost = rawCost ? normalizeQuantity(rawCost) : 0;
+    const rawWarn =
+      'lowStockThreshold' in patch
+        ? String(patch.lowStockThreshold ?? '').trim()
+        : item.lowStockThreshold != null
+          ? String(item.lowStockThreshold)
+          : '';
+    const customWarn = rawWarn ? normalizeQuantity(rawWarn) : undefined;
     if (!name || stock === null) {
       notify('Ingredient name and stock quantity cannot be empty.');
       return;
@@ -84,12 +105,23 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
       notify('Cost must be a non-negative number.');
       return;
     }
-    await db.inventory.update(item.id, {
+    if (customWarn === null) {
+      notify('Warn-below limit must be a non-negative number.');
+      return;
+    }
+    const updated: InventoryItem = {
+      ...item,
       name,
       stock,
       unit: (patch.unit ?? item.unit).trim() || 'pcs',
       cost,
-    });
+    };
+    if (customWarn !== undefined) {
+      updated.lowStockThreshold = roundStockQty(customWarn);
+    } else {
+      delete updated.lowStockThreshold;
+    }
+    await db.inventory.put(updated);
     pushInventory(item.id);
     setEditing((current) => {
       const next = { ...current };
@@ -121,13 +153,16 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
   function exportCsv() {
     downloadCsv(
       datedFilename('Inventory_Export'),
-      ['ID', 'Name', 'Stock', 'Unit', 'Cost Per Unit'],
+      ['ID', 'Name', 'Stock', 'Unit', 'Cost Per Unit', 'Warn Below'],
       items.map((item) => [
         item.id,
         item.name,
         Number(item.stock || 0).toFixed(2),
         item.unit || '',
         Number(item.cost || 0).toFixed(2),
+        hasCustomLowStockThreshold(item)
+          ? formatCompactStockQty(Number(item.lowStockThreshold))
+          : `Default (${formatCompactStockQty(savedThreshold)})`,
       ]),
     );
     notify(`${items.length} ingredients exported.`);
@@ -138,21 +173,34 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
       <div className="space-y-4">
         <div className="bg-white p-3 rounded-2xl border border-gray-100 shadow-sm space-y-2">
           <h4 className="text-xs font-black text-gray-800 uppercase tracking-wider">Add New Ingredient</h4>
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
-            {(['name', 'stock', 'unit', 'cost'] as const).map((field) => (
-              <input
-                key={field}
-                type={field === 'stock' || field === 'cost' ? 'number' : 'text'}
-                min={field === 'stock' || field === 'cost' ? 0 : undefined}
-                step={field === 'stock' || field === 'cost' ? 'any' : undefined}
-                value={draft[field]}
-                onChange={(e) => setDraft((d) => ({ ...d, [field]: e.target.value }))}
-                onKeyDown={(e) => e.key === 'Enter' && add()}
-                placeholder={field === 'name' ? 'Item Name' : field === 'stock' ? 'Stock' : field === 'unit' ? 'Unit' : 'Cost'}
-                aria-label={`New ingredient ${field}`}
-                className="p-2.5 text-xs ring-1 ring-gray-200 rounded-xl bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-inner min-w-0"
-              />
-            ))}
+          <div className="grid grid-cols-2 lg:grid-cols-6 gap-2">
+            {(['name', 'stock', 'unit', 'cost', 'lowStockThreshold'] as const).map((field) => {
+              const isNum = field === 'stock' || field === 'cost' || field === 'lowStockThreshold';
+              const placeholder =
+                field === 'name'
+                  ? 'Item Name'
+                  : field === 'stock'
+                    ? 'Stock'
+                    : field === 'unit'
+                      ? 'Unit'
+                      : field === 'cost'
+                        ? 'Cost'
+                        : `Warn < ${formatCompactStockQty(savedThreshold)}`;
+              return (
+                <input
+                  key={field}
+                  type={isNum ? 'number' : 'text'}
+                  min={isNum ? 0 : undefined}
+                  step={isNum ? 'any' : undefined}
+                  value={draft[field]}
+                  onChange={(e) => setDraft((d) => ({ ...d, [field]: e.target.value }))}
+                  onKeyDown={(e) => e.key === 'Enter' && add()}
+                  placeholder={placeholder}
+                  aria-label={`New ingredient ${field}`}
+                  className="p-2.5 text-xs ring-1 ring-gray-200 rounded-xl bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-inner min-w-0"
+                />
+              );
+            })}
             <button
               type="button"
               onClick={add}
@@ -172,7 +220,8 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
               <div className="flex flex-wrap items-center gap-2 font-semibold text-red-900">
                 <AlertTriangle className="w-4 h-4 text-red-700 shrink-0" aria-hidden />
                 <span>
-                  {lowStockItems.length} low stock {lowStockItems.length === 1 ? 'item' : 'items'} (below {savedThreshold})
+                  {lowStockItems.length} low stock {lowStockItems.length === 1 ? 'item' : 'items'}
+                  {hasCustomLow ? '' : ` (below ${formatCompactStockQty(savedThreshold)})`}
                 </span>
                 {outOfStockCount > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold tabular-nums">
@@ -243,7 +292,7 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
             />
           </div>
           <label className="flex items-center gap-1.5 text-[11px] font-bold text-gray-600">
-            Warn below
+            Default warn below
             <input
               type="number"
               min={0}
@@ -279,14 +328,22 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
             {filtered.map((item) => {
               const patch = editing[item.id] || {};
               const alertLevel = getStockAlertLevel(item, savedThreshold);
+              const effectiveLimit = getEffectiveLowStockThreshold(item, savedThreshold);
               const low = alertLevel !== 'ok';
-              const field = (key: keyof InventoryItem, labelText: string, type = 'text', step?: string) => (
+              const field = (
+                key: EditableField,
+                labelText: string,
+                type = 'text',
+                step?: string,
+                placeholder?: string,
+              ) => (
                 <label className="block min-w-0">
                   <span className="block text-[10px] font-bold text-gray-500 mb-0.5">{labelText}</span>
                   <input
                     type={type}
                     step={step}
                     min={type === 'number' ? 0 : undefined}
+                    placeholder={placeholder}
                     value={String(patch[key] ?? item[key] ?? '')}
                     onChange={(e) => setEditing((current) => ({ ...current, [item.id]: { ...current[item.id], [key]: e.target.value } }))}
                     onKeyDown={(e) => e.key === 'Enter' && save(item)}
@@ -306,11 +363,12 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
                         : 'bg-white border-gray-200'
                   }`}
                 >
-                  <div className="flex-1 min-w-0 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="flex-1 min-w-0 grid grid-cols-2 sm:grid-cols-5 gap-2">
                     {field('name', 'Name')}
                     {field('stock', 'Stock on hand', 'number', 'any')}
                     {field('unit', 'Unit')}
                     {field('cost', 'Cost / unit', 'number', 'any')}
+                    {field('lowStockThreshold', 'Warn below', 'number', 'any', `Default (${formatCompactStockQty(savedThreshold)})`)}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {alertLevel === 'out' ? (
@@ -319,7 +377,7 @@ export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
                       </span>
                     ) : low ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300">
-                        LOW (&lt; {savedThreshold})
+                        LOW (&lt; {formatCompactStockQty(effectiveLimit)})
                       </span>
                     ) : (
                       <span className="text-[10px] font-bold text-gray-500">

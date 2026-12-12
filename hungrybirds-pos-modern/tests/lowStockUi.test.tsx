@@ -138,4 +138,27 @@ describe('Low-stock visual alerts across Sidebar, Banner, InventoryModal, and Li
     expect(html).toContain('bg-red-600 text-white');
     expect(html).toContain('Stock Protected');
   });
+
+  it('renders per-ingredient Warn below inputs and custom LOW (< N) labels across InventoryModal and LowStockBanner', () => {
+    fixtures.inventory = [
+      { id: 'inv-buns', name: 'Burger Buns', stock: 20, unit: 'pcs', cost: 25, lowStockThreshold: 25 },
+      { id: 'inv-oil', name: 'Cooking Oil', stock: 5, unit: 'L', cost: 520 },
+    ];
+
+    const modalHtml = renderToStaticMarkup(<InventoryModal onClose={NOOP} notify={NOOP} />);
+    expect(modalHtml).toContain('Default warn below');
+    expect(modalHtml).toContain('aria-label="New ingredient lowStockThreshold"');
+    expect(modalHtml).toContain('aria-label="Burger Buns lowStockThreshold"');
+    expect(modalHtml).toContain('placeholder="Default (5)"');
+    expect(modalHtml).toContain('LOW (&lt; 25)');
+    expect(modalHtml).toContain('Low Stock (1)');
+
+    const bannerHtml = renderToStaticMarkup(
+      <LowStockBanner items={[fixtures.inventory[0]]} threshold={5} onOpenInventory={NOOP} />,
+    );
+    expect(bannerHtml).toContain('1 stock low');
+    expect(bannerHtml).not.toContain('(below 5)');
+    expect(bannerHtml).toContain('Burger Buns');
+    expect(bannerHtml).toContain('20 pcs (&lt; 25)');
+  });
 });

@@ -10,6 +10,7 @@ import {
   getLowStockItems,
   getLowStockThreshold,
   getSubUnitLabel,
+  hasCustomLowStockThreshold,
   isLowStockItem,
 } from '../lib/inventory';
 import { buildShiftReport } from '../lib/shift';
@@ -203,7 +204,8 @@ export function LiveStockPanel({ canManage, username, onManage }: {
           <p className="mt-2.5 text-xs font-semibold text-red-900 bg-red-50 border border-red-300 rounded-[10px] px-2.5 py-2 flex items-start gap-1.5">
             <AlertTriangle className="w-4 h-4 mt-0.5 text-red-700 shrink-0" aria-hidden />
             <span>
-              {lowStock.length} item{lowStock.length === 1 ? '' : 's'} low on stock (below {threshold}):{' '}
+              {lowStock.length} item{lowStock.length === 1 ? '' : 's'} low on stock
+              {lowStock.some(hasCustomLowStockThreshold) ? '' : ` (below ${threshold})`}:{' '}
               {lowStock.slice(0, 4).map(formatLowStockItemSummary).join(', ')}
               {lowStock.length > 4 ? ` +${lowStock.length - 4} more` : ''}
             </span>

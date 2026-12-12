@@ -5,8 +5,10 @@ import {
   detectLowStockCrossings,
   formatLowStockItemSummary,
   formatLowStockToastMessage,
+  getEffectiveLowStockThreshold,
   getLowStockItems,
   getStockAlertLevel,
+  hasCustomLowStockThreshold,
   isLowStockItem,
   sortInventoryByUrgency,
 } from '../src/lib/inventory';
@@ -88,5 +90,47 @@ describe('inventory low-stock rules (Slice 53)', () => {
       'Low stock warning (2 items below 5): Pepsi 345ml (0 pcs — Out), Chicken Breast (4.5 kg)',
     );
     expect(formatLowStockToastMessage([])).toBe('');
+  });
+
+  it('honors per-ingredient custom lowStockThreshold overrides, fractional limits, urgency ratios, and custom toasts', () => {
+    const buns: InventoryItem = { id: 'buns', name: 'Burger Buns', stock: 18, unit: 'pcs', cost: 25, lowStockThreshold: 25 };
+    const sauce: InventoryItem = { id: 'sauce', name: 'Garlic Sauce', stock: 1, unit: 'L', cost: 300 }; // 1/5 = 0.20 vs 18/25 = 0.72
+    const spices: InventoryItem = { id: 'spices', name: 'Masala', stock: 2.5, unit: 'kg', cost: 800, lowStockThreshold: 2.5 };
+
+    expect(hasCustomLowStockThreshold(buns)).toBe(true);
+    expect(hasCustomLowStockThreshold(sauce)).toBe(false);
+    expect(getEffectiveLowStockThreshold(buns, 5)).toBe(25);
+    expect(getEffectiveLowStockThreshold(sauce, 5)).toBe(5);
+
+    expect(isLowStockItem(buns, 5)).toBe(true);
+    expect(isLowStockItem({ stock: 25, lowStockThreshold: 25 }, 5)).toBe(false);
+    expect(isLowStockItem(spices, 5)).toBe(false);
+    expect(isLowStockItem({ stock: 2.4, lowStockThreshold: 2.5 }, 5)).toBe(true);
+
+    const ordered = sortInventoryByUrgency([spices, buns, sauce], 5);
+    expect(ordered.map((i) => i.id)).toEqual(['sauce', 'buns', 'spices']);
+
+    const prev = new Map<string, number>([
+      ['buns', 25],
+      ['sauce', 5],
+      ['spices', 3],
+    ]);
+    const crossed = detectLowStockCrossings(
+      prev,
+      [
+        { ...buns, stock: 24 },
+        { ...sauce, stock: 4.5 },
+        spices,
+      ],
+      5,
+    );
+    expect(crossed.map((i) => i.id)).toEqual(['sauce', 'buns']);
+
+    expect(formatLowStockToastMessage([{ ...buns, stock: 24 }], 5)).toBe(
+      'Low stock warning: "Burger Buns" dropped to 24 pcs (below 25).',
+    );
+    expect(formatLowStockToastMessage(crossed, 5)).toBe(
+      'Low stock warning (2 items low): Garlic Sauce (4.5 L), Burger Buns (24 pcs)',
+    );
   });
 });

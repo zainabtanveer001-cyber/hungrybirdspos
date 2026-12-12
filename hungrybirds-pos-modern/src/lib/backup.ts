@@ -42,7 +42,25 @@ export function sanitizeTableRows(tableName: string, rows: Record<string, unknow
     if (tableName === 'menu') {
       clean.push({ ...row, price: finiteNonNegative(row.price) });
     } else if (tableName === 'inventory') {
-      clean.push({ ...row, stock: finiteNonNegative(row.stock), cost: finiteNonNegative(row.cost) });
+      const next: Record<string, unknown> = {
+        ...row,
+        stock: finiteNonNegative(row.stock),
+        cost: finiteNonNegative(row.cost),
+      };
+      const rawWarn = row.lowStockThreshold;
+      const numWarn = Number(rawWarn);
+      if (
+        rawWarn !== undefined &&
+        rawWarn !== null &&
+        rawWarn !== '' &&
+        Number.isFinite(numWarn) &&
+        numWarn >= 0
+      ) {
+        next.lowStockThreshold = numWarn;
+      } else {
+        delete next.lowStockThreshold;
+      }
+      clean.push(next);
     } else if (tableName === 'sales') {
       clean.push({ ...row, total: finiteNonNegative(row.total) });
     } else if (tableName === 'expenses') {
