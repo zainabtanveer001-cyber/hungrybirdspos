@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-13] Day, Time Window & Shift Pickers in Sales Analytics & P&L (Slice 55)
+- **Shift, Day & Overnight Time Filtering Engine (`src/lib/analyticsFilter.ts`, `src/lib/analytics.ts`, `tests/analyticsFilter.test.ts`):** Added `AnalyticsTimeFilter`, `resolveAnalyticsTimeWindow()`, `buildBucketsForWindow()`, `getAnalyticsForFilter()`, and `getPnlForFilter()` supporting Current Active Shift, archived closed shifts (`shiftId` + legacy boundaries), calendar days with `< Prev / Next >`, optional `From – To` clock hours with automatic overnight midnight spanning, custom `Date Range`, and `Quick` presets (`Today`, `Yesterday`, `This week`, `This month`).
+- **Shared Filter Toolbar & Updated Modals (`src/components/AnalyticsFilterBar.tsx`, `src/components/SalesAnalyticsModal.tsx`, `src/components/ProfitLossModal.tsx`, `tests/analyticsFilterUi.test.tsx`):** Upgraded both modals with `<AnalyticsFilterBar>` opening by default on `Current Active Shift`, added a `Selected View` summary KPI strip (`Net Sales`, `Orders`, `Discounts`, `Avg Bill`) with dynamic hourly/daily trend charts in Sales Analytics, and added active time/shift badges to Profit & Loss.
+
 ## [2026-12-13] Per-Ingredient Custom Low-Stock Thresholds (Slice 54)
 - **Custom Ingredient Alert Limits & Relative Urgency (`src/lib/inventory.ts`, `src/lib/backup.ts`, `src/components/InventoryModal.tsx`, `src/components/LowStockBanner.tsx`, `src/components/LiveStockPanel.tsx`, `tests/lowStock.test.ts`, `tests/lowStockUi.test.tsx`):** Added `hasCustomLowStockThreshold()` and `getEffectiveLowStockThreshold()` so individual raw items can specify their own `Warn below` limit (falling back to global `Default warn below`, default `5`), ranked alerts by `stock / effectiveLimit` ratio, preserved `lowStockThreshold` in backup imports and CSV exports (`Warn Below`), and displayed item-specific limits on warning chips and inventory rows (`LOW (< 25)`).
 

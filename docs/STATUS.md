@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 54 (Per-Ingredient Custom Low-Stock Alert Thresholds)
+- **Current Phase:** Phase 3 Complete — Slice 55 (Day, Time Window & Shift Pickers in Analytics & P&L)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-13
 
@@ -177,11 +177,15 @@
   - **Per-Item Limit Resolution & Relative Urgency (`src/lib/inventory.ts`, `src/lib/backup.ts`):** Added `hasCustomLowStockThreshold()`, `getEffectiveLowStockThreshold()`, and `formatCompactStockQty()` so individual ingredients can override the global `Default warn below` limit (for example `25` pcs for Burger Buns or `2.5` kg for Masala while leaving others on default `5`); updated urgency sorting (`stock / effectiveLimit` ratio), live crossing notifications, and backup import validation (`sanitizeTableRows`).
   - **Inventory Modal, Banner & Live Stock Clarity (`src/components/InventoryModal.tsx`, `src/components/LowStockBanner.tsx`, `src/components/LiveStockPanel.tsx`):** Added editable `Warn below` inputs in Add & Edit rows (clearing reverts cleanly to global default and syncs to Firestore), `Warn Below` CSV column, and per-item limit callouts (`LOW (< 25)` / `20 pcs (< 25)`) in alerts without mislabeling mixed limits.
   - Expanded `tests/lowStock.test.ts` (5 tests) and `tests/lowStockUi.test.tsx` (5 tests).
+- **Slice 55 — Day, Time Window & Shift Pickers in Sales Analytics & P&L:**
+  - **Shift, Calendar Day, Clock-Time & Overnight Window Engine (`src/lib/analyticsFilter.ts`, `src/lib/analytics.ts`):** Added `defaultAnalyticsFilter()` (`Current Active Shift`), `resolveAnalyticsTimeWindow()`, `buildBucketsForWindow()` (hourly up to 48h, daily above), `filterSalesForResolvedWindow()`, `getAnalyticsForFilter()`, and `getPnlForFilter()` supporting Current Active Shift, every permanent archived shift (matching `sale.shiftId` + legacy boundaries), single Day with `< Prev / Next >` stepping, optional `From – To` clock hours (auto-spanning midnight on overnight windows like `6:00 PM – 3:00 AM (+1 day)`), custom `Date Range`, and `Quick` presets (`Today`, `Yesterday`, `This week`, `This month`).
+  - **Shared 4-Mode Filter Bar & Live Summary UI (`src/components/AnalyticsFilterBar.tsx`, `src/components/SalesAnalyticsModal.tsx`, `src/components/ProfitLossModal.tsx`):** Wired `<AnalyticsFilterBar>` into both modals opening by default on `Current Active Shift`, added a `Selected View` summary strip (`Net Sales`, `Orders`, `Discounts`, `Avg Bill`, and exact shift/time window) above dynamic hourly/daily trend charts in Sales Analytics, and displayed exact selected shift/time badges above live COGS, Expenses, and Net Profit in P&L.
+  - Added 5 unit & SSR regression tests across `tests/analyticsFilter.test.ts` (2) and `tests/analyticsFilterUi.test.tsx` (3).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **48 passed (48)** test files, **265 passed (265)** tests (`18.37s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2025 modules transformed.`, built in `3.70s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `147` files).
+- `cd hungrybirds-pos-modern && npm test` → **50 passed (50)** test files, **270 passed (270)** tests (`14.58s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2027 modules transformed.`, built in `4.04s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `151` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
@@ -196,7 +200,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 265 Vitest unit & regression tests
+npm test          # Run 270 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
