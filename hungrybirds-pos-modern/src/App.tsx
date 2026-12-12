@@ -66,7 +66,9 @@ import { PrinterSettingsModal } from './components/PrinterSettingsModal';
 import { AdminSettingsModal } from './components/AdminSettingsModal';
 import { OnlineOrdersModal } from './components/OnlineOrdersModal';
 import { KitchenDisplayModal } from './components/KitchenDisplayModal';
+import { LowStockBanner } from './components/LowStockBanner';
 import { useOrderAlert } from './hooks/useOrderAlert';
+import { useLowStockAlert } from './hooks/useLowStockAlert';
 import type { CartItem, CustomerInfo, MenuItem, ModifierGroup, OnlineOrder, PaymentDetail, Sale, User, UserRole } from './lib/db/types';
 
 type Session = { username: string; role: UserRole };
@@ -111,6 +113,7 @@ function App() {
   const [customersOpen, setCustomersOpen] = useState(false);
   const [salesOpen, setSalesOpen] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
+  const [inventoryInitialFilter, setInventoryInitialFilter] = useState<'all' | 'low'>('all');
   const [suppliersOpen, setSuppliersOpen] = useState(false);
   const [expensesOpen, setExpensesOpen] = useState(false);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
@@ -203,6 +206,11 @@ function App() {
   }, []);
 
   const { pendingCount: pendingOnlineCount, recentArrival: onlineOrderPulse } = useOrderAlert(notify, onlineOrdersOpen);
+  const canSeeLowStock = session?.role === 'OWNER' || session?.role === 'MANAGER';
+  const { lowStockItems, threshold: lowStockThreshold } = useLowStockAlert(
+    Boolean(canSeeLowStock),
+    notify,
+  );
 
   const addCartItem = useCallback(
     (cartItem: CartItem) => {
@@ -563,12 +571,17 @@ function App() {
             className="relative lg:hidden w-9 h-9 shrink-0 rounded-[8px] border border-[#788991] bg-white hover:bg-[#eff6ff] text-[#000000] flex items-center justify-center"
           >
             <Menu className="w-4 h-4" aria-hidden />
-            {pendingOnlineCount > 0 && (
+            {pendingOnlineCount > 0 ? (
               <span
                 aria-hidden
                 className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#5b3ee0] ring-2 ring-white animate-pulse"
               />
-            )}
+            ) : canSeeLowStock && lowStockItems.length > 0 ? (
+              <span
+                aria-hidden
+                className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-600 ring-2 ring-white animate-pulse"
+              />
+            ) : null}
           </button>
           <h1 className="font-display text-sm sm:text-xl font-medium tracking-normal flex items-center gap-1.5 sm:gap-2.5 min-w-0">
             <img src="/logo.png" alt="Hungry Birds" className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0" />
@@ -666,7 +679,11 @@ function App() {
               setSalesOpen(true);
             }
           }}
-          onOpenInventory={() => setInventoryOpen(true)}
+          onOpenInventory={() => {
+            setInventoryInitialFilter('all');
+            setInventoryOpen(true);
+          }}
+          lowStockCount={canSeeLowStock ? lowStockItems.length : 0}
           onOpenSuppliers={() => setSuppliersOpen(true)}
           onOpenExpenses={() => requestPinProtectedScreen('expenses')}
           onOpenAnalytics={() => requestPinProtectedScreen('salesAnalytics')}
@@ -712,6 +729,17 @@ function App() {
                   View &amp; Accept
                 </button>
               </div>
+            )}
+
+            {canSeeLowStock && lowStockItems.length > 0 && !inventoryOpen && (
+              <LowStockBanner
+                items={lowStockItems}
+                threshold={lowStockThreshold}
+                onOpenInventory={() => {
+                  setInventoryInitialFilter('low');
+                  setInventoryOpen(true);
+                }}
+              />
             )}
 
             <MenuGrid
@@ -795,7 +823,10 @@ function App() {
               <LiveStockPanel
                 canManage={session.role === 'OWNER' || session.role === 'MANAGER'}
                 username={session.username}
-                onManage={() => setInventoryOpen(true)}
+                onManage={() => {
+                  setInventoryInitialFilter('all');
+                  setInventoryOpen(true);
+                }}
               />
             </div>
           </div>
@@ -939,7 +970,16 @@ function App() {
         />
       )}
 
-      {inventoryOpen && <InventoryModal onClose={() => setInventoryOpen(false)} notify={notify} />}
+      {inventoryOpen && (
+        <InventoryModal
+          initialFilter={inventoryInitialFilter}
+          onClose={() => {
+            setInventoryOpen(false);
+            setInventoryInitialFilter('all');
+          }}
+          notify={notify}
+        />
+      )}
 
       {suppliersOpen && <SuppliersModal onClose={() => setSuppliersOpen(false)} notify={notify} />}
 

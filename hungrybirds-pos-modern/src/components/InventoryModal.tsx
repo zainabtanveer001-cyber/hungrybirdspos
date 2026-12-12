@@ -1,12 +1,18 @@
-import { useMemo, useState } from 'react';
-import { Download, Plus, Search, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { AlertTriangle, Download, Plus, Search, Trash2 } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
 import {
+  formatLowStockItemSummary,
+  getLowStockItems,
   getLowStockThreshold,
+  getStockAlertLevel,
+  isLowStockItem,
   newInventoryId,
   normalizeQuantity,
+  roundStockQty,
   setLowStockThreshold,
+  sortInventoryByUrgency,
 } from '../lib/inventory';
 import { pushInventory } from '../lib/sync';
 import { formatAmount } from '../lib/format';
@@ -16,23 +22,29 @@ import type { InventoryItem } from '../lib/db/types';
 
 const BLANK = { name: '', stock: '', unit: '', cost: '' };
 
-export function InventoryModal({ onClose, notify }: {
+export function InventoryModal({ onClose, notify, initialFilter = 'all' }: {
   onClose: () => void;
   notify: (message: string) => void;
+  initialFilter?: 'all' | 'low';
 }) {
   const items = useLive(() => db.inventory.toArray(), []) ?? [];
   const savedThreshold = useLive(() => getLowStockThreshold(), []) ?? 5;
   const [search, setSearch] = useState('');
+  const [stockFilter, setStockFilter] = useState<'all' | 'low'>(initialFilter);
   const [draft, setDraft] = useState(BLANK);
   const [editing, setEditing] = useState<Record<string, Partial<InventoryItem>>>({});
   const [threshold, setThreshold] = useState<string | null>(null);
 
-  const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return items
-      .filter((i) => !query || i.name.toLowerCase().includes(query))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [items, search]);
+  const lowStockItems = getLowStockItems(items, savedThreshold);
+  const outOfStockCount = lowStockItems.filter((i) => roundStockQty(Number(i.stock) || 0) <= 0).length;
+  const query = search.trim().toLowerCase();
+  const filtered = sortInventoryByUrgency(
+    items.filter((i) => {
+      if (stockFilter === 'low' && !isLowStockItem(i, savedThreshold)) return false;
+      return !query || i.name.toLowerCase().includes(query);
+    }),
+    savedThreshold,
+  );
 
   async function add() {
     const stock = normalizeQuantity(draft.stock);
@@ -151,7 +163,74 @@ export function InventoryModal({ onClose, notify }: {
           </div>
         </div>
 
+        {lowStockItems.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-2xl bg-red-50 border border-red-300 p-3 space-y-2 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 font-semibold text-red-900">
+                <AlertTriangle className="w-4 h-4 text-red-700 shrink-0" aria-hidden />
+                <span>
+                  {lowStockItems.length} low stock {lowStockItems.length === 1 ? 'item' : 'items'} (below {savedThreshold})
+                </span>
+                {outOfStockCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold tabular-nums">
+                    {outOfStockCount} out of stock
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] font-medium text-red-800">Click an item pill to jump to it</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {lowStockItems.map((item) => {
+                const isOut = roundStockQty(Number(item.stock) || 0) <= 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSearch(item.name)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition tabular-nums ${
+                      isOut
+                        ? 'bg-red-600 text-white border-red-700 hover:bg-red-700'
+                        : 'bg-white text-red-800 border-red-300 hover:bg-red-100'
+                    }`}
+                  >
+                    {formatLowStockItemSummary(item)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Filter inventory by stock status" className="inline-flex rounded-xl border border-gray-200 bg-white p-0.5 shrink-0">
+            <button
+              type="button"
+              aria-pressed={stockFilter === 'all'}
+              onClick={() => setStockFilter('all')}
+              className={`px-2.5 py-1.5 rounded-[10px] text-xs font-semibold transition ${
+                stockFilter === 'all' ? 'bg-[#2941e0] text-white' : 'text-[#273238] hover:bg-[#eff6ff]'
+              }`}
+            >
+              All ({items.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={stockFilter === 'low'}
+              onClick={() => setStockFilter('low')}
+              className={`px-2.5 py-1.5 rounded-[10px] text-xs font-semibold transition ${
+                stockFilter === 'low'
+                  ? 'bg-red-600 text-white'
+                  : lowStockItems.length > 0
+                    ? 'text-red-700 hover:bg-red-50'
+                    : 'text-[#526066] hover:bg-[#eff6ff]'
+              }`}
+            >
+              Low Stock ({lowStockItems.length})
+            </button>
+          </div>
           <div className="relative flex-1 min-w-[180px]">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" aria-hidden />
             <input
@@ -164,7 +243,7 @@ export function InventoryModal({ onClose, notify }: {
             />
           </div>
           <label className="flex items-center gap-1.5 text-[11px] font-bold text-gray-600">
-            Low-stock at
+            Warn below
             <input
               type="number"
               min={0}
@@ -188,14 +267,19 @@ export function InventoryModal({ onClose, notify }: {
         </div>
 
         {filtered.length === 0 ? (
-          <p className="text-gray-400 text-xs text-center py-6">
-            {search.trim() ? `No ingredients match "${search.trim()}".` : 'No raw inventory found.'}
+          <p className="text-gray-500 text-xs text-center py-6">
+            {search.trim()
+              ? `No ingredients match "${search.trim()}".`
+              : stockFilter === 'low'
+                ? `All inventory items are stocked (${savedThreshold} or more).`
+                : 'No raw inventory found.'}
           </p>
         ) : (
           <div className="space-y-2 max-h-[48vh] overflow-y-auto custom-scrollbar pr-1">
             {filtered.map((item) => {
               const patch = editing[item.id] || {};
-              const low = Number(item.stock) <= savedThreshold;
+              const alertLevel = getStockAlertLevel(item, savedThreshold);
+              const low = alertLevel !== 'ok';
               const field = (key: keyof InventoryItem, labelText: string, type = 'text', step?: string) => (
                 <label className="block min-w-0">
                   <span className="block text-[10px] font-bold text-gray-500 mb-0.5">{labelText}</span>
@@ -212,7 +296,16 @@ export function InventoryModal({ onClose, notify }: {
                 </label>
               );
               return (
-                <div key={item.id} className="p-3 bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col sm:flex-row sm:items-end gap-2">
+                <div
+                  key={item.id}
+                  className={`p-3 rounded-xl border shadow-sm flex flex-col sm:flex-row sm:items-end gap-2 ${
+                    alertLevel === 'out'
+                      ? 'bg-red-50/80 border-red-400'
+                      : alertLevel === 'low'
+                        ? 'bg-red-50/45 border-red-300'
+                        : 'bg-white border-gray-200'
+                  }`}
+                >
                   <div className="flex-1 min-w-0 grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {field('name', 'Name')}
                     {field('stock', 'Stock on hand', 'number', 'any')}
@@ -220,9 +313,19 @@ export function InventoryModal({ onClose, notify }: {
                     {field('cost', 'Cost / unit', 'number', 'any')}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className={`text-[10px] font-bold ${low ? 'text-red-600' : 'text-gray-400'}`}>
-                      {low ? 'LOW' : formatAmount((Number(item.stock) || 0) * (Number(item.cost) || 0))}
-                    </span>
+                    {alertLevel === 'out' ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-600 text-white">
+                        OUT OF STOCK
+                      </span>
+                    ) : low ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300">
+                        LOW (&lt; {savedThreshold})
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold text-gray-500">
+                        {formatAmount((Number(item.stock) || 0) * (Number(item.cost) || 0))}
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => save(item)}

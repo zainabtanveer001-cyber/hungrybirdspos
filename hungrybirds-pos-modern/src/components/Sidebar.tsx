@@ -23,7 +23,7 @@ interface NavGroup {
   items: NavItem[];
 }
 
-export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOrders, onOpenDeliveries, onOpenCustomers, onOpenSalesHistory, onOpenInventory, onOpenSuppliers, onOpenExpenses, onOpenAnalytics, onOpenPnl, onOpenStaff, onOpenOpeningCash, onOpenShiftSummary, onOpenBlindClose, onOpenActivityLog, onOpenPrinter, onOpenAdmin, onOpenOnlineOrders, onOpenKds }: {
+export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOrders, onOpenDeliveries, onOpenCustomers, onOpenSalesHistory, onOpenInventory, onOpenSuppliers, onOpenExpenses, onOpenAnalytics, onOpenPnl, onOpenStaff, onOpenOpeningCash, onOpenShiftSummary, onOpenBlindClose, onOpenActivityLog, onOpenPrinter, onOpenAdmin, onOpenOnlineOrders, onOpenKds, lowStockCount = 0 }: {
   role: UserRole;
   username: string;
   /** Drawer state below the lg breakpoint, where the sidebar overlays the POS. */
@@ -48,6 +48,8 @@ export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOr
   onOpenAdmin: () => void;
   onOpenOnlineOrders: () => void;
   onOpenKds?: () => void;
+  /** Number of inventory items currently below lowStockThreshold (default 5). */
+  lowStockCount?: number;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const heldCount = useLive(() => db.heldOrders.count(), []) ?? 0;
@@ -87,7 +89,13 @@ export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOr
     {
       title: 'Operations',
       items: [
-        { label: 'Inventory', icon: Boxes, roles: ['OWNER', 'MANAGER'], onClick: onOpenInventory },
+        {
+          label: 'Inventory',
+          icon: Boxes,
+          roles: ['OWNER', 'MANAGER'],
+          badge: lowStockCount > 0 ? lowStockCount : undefined,
+          onClick: onOpenInventory,
+        },
         { label: 'Suppliers', icon: Truck, roles: ['OWNER', 'MANAGER'], onClick: onOpenSuppliers },
         { label: 'Expenses', icon: Receipt, roles: ['OWNER', 'MANAGER'], onClick: onOpenExpenses },
         { label: 'Staff management', icon: UserCog, roles: ['OWNER', 'MANAGER'], onClick: onOpenStaff },
@@ -150,46 +158,52 @@ export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOr
                 )}
                 {visible.map((item) => {
                   const pinLocked = isSidebarItemPinLocked(item.label);
+                  const isInventoryAlert = item.label === 'Inventory' && Boolean(item.badge && item.badge > 0);
+                  const isOnlineAlert = item.label === 'Online orders' && Boolean(item.badge && item.badge > 0);
+                  const collapsedLabel = isInventoryAlert
+                    ? `${item.label} (${item.badge} low stock)`
+                    : item.badge
+                      ? `${item.label} (${item.badge})`
+                      : pinLocked
+                        ? `${item.label} (Owner PIN required)`
+                        : item.label;
                   return (
                     <button
                       key={item.label}
                       type="button"
                       data-pin-locked={pinLocked ? 'true' : undefined}
+                      data-low-stock-alert={isInventoryAlert ? 'true' : undefined}
                       onClick={() => {
                         item.onClick?.();
                         if (!window.matchMedia('(min-width: 1024px)').matches) onClose();
                       }}
                       title={
                         collapsed
-                          ? pinLocked
-                            ? `${item.label} (Owner PIN required)`
-                            : item.label
-                          : pinLocked
-                            ? 'Owner PIN required'
-                            : undefined
-                      }
-                      aria-label={
-                        collapsed
-                          ? item.badge
-                            ? `${item.label} (${item.badge})`
+                          ? collapsedLabel
+                          : isInventoryAlert
+                            ? `${item.badge} inventory ${item.badge === 1 ? 'item' : 'items'} low on stock`
                             : pinLocked
-                              ? `${item.label} (Owner PIN required)`
-                              : item.label
-                          : undefined
+                              ? 'Owner PIN required'
+                              : undefined
                       }
-                      className={`relative w-full min-h-10 rounded-[8px] px-3 py-2 text-left text-sm font-normal flex items-center gap-3 text-[#000000] hover:bg-[#eff6ff] hover:text-[#2941e0] transition-colors ${
+                      aria-label={collapsed ? collapsedLabel : undefined}
+                      className={`relative w-full min-h-10 rounded-[8px] px-3 py-2 text-left text-sm flex items-center gap-3 transition-colors ${
                         collapsed ? 'justify-center' : ''
                       } ${
-                        item.label === 'Online orders' && item.badge && item.badge > 0
-                          ? 'bg-[#eff6ff] text-[#2941e0] font-medium'
-                          : ''
+                        isInventoryAlert
+                          ? 'bg-red-50 text-red-700 hover:bg-red-100 hover:text-red-800 font-semibold border border-red-200'
+                          : isOnlineAlert
+                            ? 'bg-[#eff6ff] text-[#2941e0] font-medium hover:bg-[#e0edff]'
+                            : 'font-normal text-[#000000] hover:bg-[#eff6ff] hover:text-[#2941e0]'
                       }`}
                     >
                       <item.icon
                         className={`w-4 h-4 shrink-0 ${
-                          item.label === 'Online orders' && item.badge && item.badge > 0
-                            ? 'text-[#5b3ee0]'
-                            : 'text-[#526066]'
+                          isInventoryAlert
+                            ? 'text-red-600'
+                            : isOnlineAlert
+                              ? 'text-[#5b3ee0]'
+                              : 'text-[#526066]'
                         }`}
                         aria-hidden
                       />
@@ -197,9 +211,11 @@ export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOr
                       {collapsed && !!item.badge && (
                         <span
                           className={`absolute top-1 right-1 min-w-4 h-4 px-1 rounded-full text-[11px] font-bold leading-none flex items-center justify-center tabular-nums ${
-                            item.label === 'Online orders'
-                              ? 'bg-[#5b3ee0] text-white animate-pulse'
-                              : 'bg-[#2941e0] text-white'
+                            isInventoryAlert
+                              ? 'bg-red-600 text-white animate-pulse'
+                              : item.label === 'Online orders'
+                                ? 'bg-[#5b3ee0] text-white animate-pulse'
+                                : 'bg-[#2941e0] text-white'
                           }`}
                         >
                           {item.badge}
@@ -208,9 +224,11 @@ export function Sidebar({ role, username, open, onClose, onSignOut, onOpenHeldOr
                       {!collapsed && !!item.badge && (
                         <span
                           className={`ml-auto rounded-[88px] px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
-                            item.label === 'Online orders' && item.badge > 0
-                              ? 'bg-[#5b3ee0] text-white animate-pulse ring-2 ring-[#c5b9fa]'
-                              : 'bg-[#eff6ff] text-[#2941e0]'
+                            isInventoryAlert
+                              ? 'bg-red-600 text-white animate-pulse ring-2 ring-red-200'
+                              : isOnlineAlert
+                                ? 'bg-[#5b3ee0] text-white animate-pulse ring-2 ring-[#c5b9fa]'
+                                : 'bg-[#eff6ff] text-[#2941e0]'
                           }`}
                         >
                           {item.badge}

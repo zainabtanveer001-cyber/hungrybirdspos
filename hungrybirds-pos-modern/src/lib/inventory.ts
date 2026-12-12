@@ -4,7 +4,8 @@ import { pushInventory } from './sync';
 import type { InventoryItem } from './db/types';
 
 const THRESHOLD_KEY = 'lowStockThreshold';
-const DEFAULT_THRESHOLD = 5;
+export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
+const DEFAULT_THRESHOLD = DEFAULT_LOW_STOCK_THRESHOLD;
 export const SHIFT_STOCK_DELTAS_KEY = 'shiftStockDeltas';
 
 export function roundStockQty(value: number): number {
@@ -101,6 +102,122 @@ export async function getLowStockThreshold(): Promise<number> {
 
 export async function setLowStockThreshold(value: number): Promise<void> {
   await db.settings.put({ key: THRESHOLD_KEY, value: String(value) });
+}
+
+export type StockAlertLevel = 'out' | 'low' | 'ok';
+
+function resolveThresholdLimit(threshold: number): number {
+  return Number.isFinite(threshold) && threshold >= 0 ? threshold : DEFAULT_LOW_STOCK_THRESHOLD;
+}
+
+/** True when stock is strictly below `threshold` (or `<= 0` when threshold is configured as `0`). */
+export function isLowStockItem(
+  item: Pick<InventoryItem, 'stock'>,
+  threshold = DEFAULT_LOW_STOCK_THRESHOLD,
+): boolean {
+  const stock = roundStockQty(Number(item.stock) || 0);
+  const limit = resolveThresholdLimit(threshold);
+  if (limit === 0) return stock <= 0;
+  return stock < limit;
+}
+
+/** Classifies an inventory item as `'out'` (`<= 0`), `'low'` (`< threshold`), or `'ok'`. */
+export function getStockAlertLevel(
+  item: Pick<InventoryItem, 'stock'>,
+  threshold = DEFAULT_LOW_STOCK_THRESHOLD,
+): StockAlertLevel {
+  const stock = roundStockQty(Number(item.stock) || 0);
+  if (stock <= 0) return 'out';
+  return isLowStockItem(item, threshold) ? 'low' : 'ok';
+}
+
+/** Returns all low-stock items sorted by urgency (0 stock first, then lowest remaining stock, then name). */
+export function getLowStockItems(
+  items: readonly InventoryItem[],
+  threshold = DEFAULT_LOW_STOCK_THRESHOLD,
+): InventoryItem[] {
+  return items
+    .filter((i) => isLowStockItem(i, threshold))
+    .sort((a, b) => {
+      const diff = roundStockQty(Number(a.stock) || 0) - roundStockQty(Number(b.stock) || 0);
+      if (diff !== 0) return diff;
+      return a.name.localeCompare(b.name);
+    });
+}
+
+/** Sorts inventory items so Out-of-Stock items appear first, followed by Low-Stock items, then healthy items alphabetically. */
+export function sortInventoryByUrgency(
+  items: readonly InventoryItem[],
+  threshold = DEFAULT_LOW_STOCK_THRESHOLD,
+): InventoryItem[] {
+  const rank: Record<StockAlertLevel, number> = { out: 0, low: 1, ok: 2 };
+  return [...items].sort((a, b) => {
+    const levelA = getStockAlertLevel(a, threshold);
+    const levelB = getStockAlertLevel(b, threshold);
+    if (rank[levelA] !== rank[levelB]) return rank[levelA] - rank[levelB];
+    if (levelA !== 'ok') {
+      const diff = roundStockQty(Number(a.stock) || 0) - roundStockQty(Number(b.stock) || 0);
+      if (diff !== 0) return diff;
+    }
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function formatCompactStockNumber(value: number): string {
+  const rounded = roundStockQty(Number(value) || 0);
+  if (Number.isInteger(rounded)) return String(rounded);
+  return formatStockQty(rounded).replace(/\.?0+$/, '');
+}
+
+/** Formats a single low-stock item with remaining quantity and unit for alerts/pills. */
+export function formatLowStockItemSummary(
+  item: Pick<InventoryItem, 'name' | 'stock' | 'unit'>,
+): string {
+  const stock = roundStockQty(Number(item.stock) || 0);
+  const unit = (item.unit || 'units').trim();
+  if (stock <= 0) return `${item.name} (0 ${unit} — Out)`;
+  return `${item.name} (${formatCompactStockNumber(stock)} ${unit})`;
+}
+
+/** Returns items that just crossed below `threshold` or dropped from low stock to `0` since `previousStocks`. */
+export function detectLowStockCrossings(
+  previousStocks: ReadonlyMap<string, number>,
+  currentItems: readonly InventoryItem[],
+  threshold = DEFAULT_LOW_STOCK_THRESHOLD,
+): InventoryItem[] {
+  const crossed: InventoryItem[] = [];
+  for (const item of currentItems) {
+    if (!previousStocks.has(item.id)) continue;
+    const prev = roundStockQty(Number(previousStocks.get(item.id)) || 0);
+    const curr = roundStockQty(Number(item.stock) || 0);
+    const wasLow = isLowStockItem({ stock: prev }, threshold);
+    const isNowLow = isLowStockItem({ stock: curr }, threshold);
+    const droppedToOut = prev > 0 && curr <= 0;
+    if ((!wasLow && isNowLow) || droppedToOut) {
+      crossed.push(item);
+    }
+  }
+  return sortInventoryByUrgency(crossed, threshold);
+}
+
+/** Formats a human-readable warning toast when 1 or more ingredients drop below threshold. */
+export function formatLowStockToastMessage(
+  crossed: readonly InventoryItem[],
+  threshold = DEFAULT_LOW_STOCK_THRESHOLD,
+): string {
+  if (!crossed.length) return '';
+  if (crossed.length === 1) {
+    const item = crossed[0];
+    const stock = roundStockQty(Number(item.stock) || 0);
+    const unit = (item.unit || 'units').trim();
+    if (stock <= 0) {
+      return `OUT OF STOCK: "${item.name}" is now 0 ${unit}!`;
+    }
+    return `Low stock warning: "${item.name}" dropped to ${formatCompactStockNumber(stock)} ${unit} (below ${threshold}).`;
+  }
+  const preview = crossed.slice(0, 3).map(formatLowStockItemSummary).join(', ');
+  const more = crossed.length - 3;
+  return `Low stock warning (${crossed.length} items below ${threshold}): ${preview}${more > 0 ? ` +${more} more` : ''}`;
 }
 
 export function newInventoryId(): string {

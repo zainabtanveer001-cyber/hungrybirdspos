@@ -5,9 +5,12 @@ import { useLive } from '../lib/useLive';
 import {
   adjustStock,
   convertAdjustmentQty,
+  formatLowStockItemSummary,
   formatStockQty,
+  getLowStockItems,
   getLowStockThreshold,
   getSubUnitLabel,
+  isLowStockItem,
 } from '../lib/inventory';
 import { buildShiftReport } from '../lib/shift';
 import { formatAmount, normalizeCharge } from '../lib/format';
@@ -32,7 +35,7 @@ export function LiveStockPanel({ canManage, username, onManage }: {
   const threshold = useLive(() => getLowStockThreshold(), []) ?? 5;
   const shift = useLive(() => buildShiftReport(), []);
 
-  const lowStock = (items ?? []).filter((i) => Number(i.stock) <= threshold);
+  const lowStock = getLowStockItems(items ?? [], threshold);
 
   async function adjustBy(item: InventoryItem, sign: 1 | -1) {
     const subUnit = getSubUnitLabel(item.unit);
@@ -47,8 +50,14 @@ export function LiveStockPanel({ canManage, username, onManage }: {
     <>
       <section className="bg-white p-4 rounded-2xl border border-[#e0edff]">
         <div className="flex justify-between items-center mb-3">
-          <h3 className="font-display text-sm font-medium text-[#273238] flex items-center gap-1.5">
-            <Boxes className="w-4 h-4 text-[#2941e0]" aria-hidden /> Live Stock
+          <h3 className="font-display text-sm font-medium text-[#273238] flex items-center gap-2">
+            <Boxes className={`w-4 h-4 ${canManage && lowStock.length > 0 ? 'text-red-600' : 'text-[#2941e0]'}`} aria-hidden />
+            <span>Live Stock</span>
+            {canManage && lowStock.length > 0 && (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold tabular-nums">
+                {lowStock.length} low
+              </span>
+            )}
           </h3>
           <div className="flex items-center gap-1.5">
             {unlocked && (
@@ -129,7 +138,7 @@ export function LiveStockPanel({ canManage, username, onManage }: {
                           Cost/unit: Rs {normalizeCharge(item.cost || 0).toFixed(2)} · Unit: {item.unit}
                         </p>
                       </div>
-                      <span className={`font-bold text-xs shrink-0 tabular-nums ${Number(item.stock) <= threshold ? 'text-red-700' : 'text-emerald-800'}`}>
+                      <span className={`font-bold text-xs shrink-0 tabular-nums ${isLowStockItem(item, threshold) ? 'text-red-700' : 'text-emerald-800'}`}>
                         {formatStockQty(Number(item.stock) || 0)} {item.unit}
                       </span>
                     </div>
@@ -191,11 +200,12 @@ export function LiveStockPanel({ canManage, username, onManage }: {
         )}
 
         {unlocked && lowStock.length > 0 && (
-          <p className="mt-2.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-[10px] px-2.5 py-2 flex items-start gap-1.5">
-            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden />
+          <p className="mt-2.5 text-xs font-semibold text-red-900 bg-red-50 border border-red-300 rounded-[10px] px-2.5 py-2 flex items-start gap-1.5">
+            <AlertTriangle className="w-4 h-4 mt-0.5 text-red-700 shrink-0" aria-hidden />
             <span>
-              {lowStock.length} item{lowStock.length === 1 ? '' : 's'} low on stock: {lowStock.slice(0, 3).map((i) => i.name).join(', ')}
-              {lowStock.length > 3 ? ` +${lowStock.length - 3} more` : ''}
+              {lowStock.length} item{lowStock.length === 1 ? '' : 's'} low on stock (below {threshold}):{' '}
+              {lowStock.slice(0, 4).map(formatLowStockItemSummary).join(', ')}
+              {lowStock.length > 4 ? ` +${lowStock.length - 4} more` : ''}
             </span>
           </p>
         )}
