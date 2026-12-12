@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 55 (Day, Time Window & Shift Pickers in Analytics & P&L)
+- **Current Phase:** Phase 3 Complete — Slice 56 (Legacy v1 Root & Dead-Code Cleanup)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-13
 
@@ -181,13 +181,15 @@
   - **Shift, Calendar Day, Clock-Time & Overnight Window Engine (`src/lib/analyticsFilter.ts`, `src/lib/analytics.ts`):** Added `defaultAnalyticsFilter()` (`Current Active Shift`), `resolveAnalyticsTimeWindow()`, `buildBucketsForWindow()` (hourly up to 48h, daily above), `filterSalesForResolvedWindow()`, `getAnalyticsForFilter()`, and `getPnlForFilter()` supporting Current Active Shift, every permanent archived shift (matching `sale.shiftId` + legacy boundaries), single Day with `< Prev / Next >` stepping, optional `From – To` clock hours (auto-spanning midnight on overnight windows like `6:00 PM – 3:00 AM (+1 day)`), custom `Date Range`, and `Quick` presets (`Today`, `Yesterday`, `This week`, `This month`).
   - **Shared 4-Mode Filter Bar & Live Summary UI (`src/components/AnalyticsFilterBar.tsx`, `src/components/SalesAnalyticsModal.tsx`, `src/components/ProfitLossModal.tsx`):** Wired `<AnalyticsFilterBar>` into both modals opening by default on `Current Active Shift`, added a `Selected View` summary strip (`Net Sales`, `Orders`, `Discounts`, `Avg Bill`, and exact shift/time window) above dynamic hourly/daily trend charts in Sales Analytics, and displayed exact selected shift/time badges above live COGS, Expenses, and Net Profit in P&L.
   - Added 5 unit & SSR regression tests across `tests/analyticsFilter.test.ts` (2) and `tests/analyticsFilterUi.test.tsx` (3).
+- **Slice 56 — Legacy v1 Root & Unused Export Cleanup:**
+  - Removed superseded legacy v1 root app, prompt drafts, and root toolchain (`app.js`, `db.js`, root `index.html`, `export-data.html`, root `sw.js`, root `manifest.json`, `icon.svg`, `IMPROVEMENT_PROMPT.md`, `pos-ui-professionalization-prompt.md`, root `tests/*.js`, root `package.json`/`package-lock.json`, `.eslintrc.js`, `.eslintignore`, `tailwind.config.cjs`, `tailwind.css`, root `tsconfig.json`, `vitest.config.js`, and unused root audio/image assets) while preserving `firestore.rules`, `vercel.json`, `netlify.toml`, `CHANGELOG.md`, and `docs/`.
+  - Removed unreferenced file and dead exports inside `hungrybirds-pos-modern/src`: unused `src/App.css`, `CLOSED_SHIFT_MANUAL_COSTS_KEY` / `ClosedShiftManualCost` / `getClosedShiftManualCosts()` in `src/lib/shift.ts`, `recordShiftStockDelta()` in `src/lib/inventory.ts`, `PRINTER_SERVICE` / `PRINTER_CHARACTERISTIC` / `setUsbPrinterDevice()` in `src/lib/printer.ts`, and `LoyaltySettings` in `src/lib/db/types.ts`.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **50 passed (50)** test files, **270 passed (270)** tests (`14.58s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2027 modules transformed.`, built in `4.04s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `151` files).
-- `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
-- Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
+- `cd hungrybirds-pos-modern && npm test` → **50 passed (50)** test files, **270 passed (270)** tests (`13.87s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2027 modules transformed.`, built in `2.07s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `152` files).
+- `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
 
@@ -204,11 +206,6 @@ npm test          # Run 270 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
-
-# Legacy root suite
-cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos
-npm test          # Run 60 root Vitest unit tests
-npm run lint      # Run ESLint on legacy root files
 ```
 
 ## 5. Next Steps / Blockers
