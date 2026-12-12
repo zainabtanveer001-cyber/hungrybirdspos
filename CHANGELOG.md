@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-13] Red Inventory Highlight & Low-Stock Warning System (Slice 53)
+- **Low-Stock Rules Below Threshold (`src/lib/inventory.ts`, `src/hooks/useLowStockAlert.ts`):** Added `isLowStockItem()`, `getStockAlertLevel()`, `getLowStockItems()`, `sortInventoryByUrgency()`, `detectLowStockCrossings()`, and `useLowStockAlert()` so ingredients strictly below `lowStockThreshold` (default `5`) trigger instant live toast warnings on stock drops as well as persistent low-stock lists for Owners and Managers.
+- **Red Sidebar Tab, POS Alert Banner & Modal Breakdown (`src/components/LowStockBanner.tsx`, `src/components/Sidebar.tsx`, `src/components/InventoryModal.tsx`, `src/components/LiveStockPanel.tsx`, `src/App.tsx`, `tests/lowStock.test.ts`, `tests/lowStockUi.test.tsx`):** Highlighted `Inventory` in red with pulsing low-stock count pill, added persistent red `LowStockBanner` listing exact low items and quantities above the menu grid with 1-click `Open Inventory` filtered to low stock, upgraded `InventoryModal` with red urgency rows, clickable summary pills, `All` / `Low Stock` filter tabs, and aligned `LiveStockPanel` (`< 5` + header red count).
+
+## [2026-12-13] Owner PIN Protection for Analytics, P&L, Shift Summary & Expenses (Slice 52)
+- **Financial Screen Owner PIN Lock (`src/lib/pinProtectedScreens.ts`, `src/components/Sidebar.tsx`, `src/App.tsx`, `tests/pinProtectedScreens.test.ts`, `tests/pinProtectedScreensUi.test.tsx`):** Required `OwnerPinModal` verification every time `Sales analytics`, `Profit & loss`, `Shift summary`, or `Expenses` is opened (for all roles including `OWNER`, auto re-locking on close and logout) with Activity Log audit entries and `Lock` indicators on Sidebar tabs while keeping Cashier `Blind cash close` unlocked.
+
 ## [2026-12-12] Larger Menu Search Bar with Click-to-Select-All (Slice 51)
 - **Enlarged Search Box & Instant Text Selection (`src/components/MenuSearchBar.tsx`, `src/components/MenuGrid.tsx`, `tests/menuSearchUi.test.tsx`):** Upgraded the POS menu search bar (`#posMenuSearchInput`) to `h-12` (`48px`), `text-base` (`16px`), `pl-12 pr-12`, and `rounded-xl` with `w-5 h-5` icons and wired `selectAllInputText()` to both `onClick` and `onFocus` so clicking the search bar or focusing via `/` immediately selects the entire search query for fast replacement.
 

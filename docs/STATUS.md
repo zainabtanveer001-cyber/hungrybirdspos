@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 51 (Larger Menu Search Bar with Click-to-Select-All)
+- **Current Phase:** Phase 3 Complete — Slice 53 (Red Inventory & Low-Stock Warning System)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-12
+- **Last Updated:** 2026-12-13
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -166,11 +166,18 @@
 - **Slice 51 — Larger Menu Search Bar with Click-to-Select-All:**
   - **Enlarged Search Control (`src/components/MenuSearchBar.tsx`, `src/components/MenuGrid.tsx`):** Extracted `#posMenuSearchInput` into `MenuSearchBar` at `h-12` (`48px`), `text-base` (`16px`), `pl-12 pr-12`, `rounded-xl`, `w-5 h-5` search/clear icons (`w-9 h-9` clear button), and added `selectAllInputText()` on both `onClick` and `onFocus` so clicking or pressing `/` selects all existing query text immediately.
   - Added 2 unit & SSR regression tests in `tests/menuSearchUi.test.tsx`.
+- **Slice 52 — Owner PIN Gate on Sales Analytics, Profit & Loss, Shift Summary, and Expenses:**
+  - **Every-Open Financial PIN Protection (`src/lib/pinProtectedScreens.ts`, `src/components/Sidebar.tsx`, `src/App.tsx`):** Gated `Sales analytics`, `Profit & loss`, `Shift summary`, and `Expenses` behind `OwnerPinModal` for all roles including `OWNER` (re-locking every time the modal closes or user signs out) with `PIN_UNLOCK_*` entries logged to Activity Log, subtle `Lock` markers in `Sidebar`, and `Blind cash close` left unlocked for Cashiers/Managers.
+  - Added 5 unit & SSR regression tests across `tests/pinProtectedScreens.test.ts` (2) and `tests/pinProtectedScreensUi.test.tsx` (3).
+- **Slice 53 — Red Inventory Highlight & Low-Stock Warning System (Below 5):**
+  - **Strictly-Below-Threshold Engine & Live Watcher (`src/lib/inventory.ts`, `src/hooks/useLowStockAlert.ts`):** Added `isLowStockItem()`, `getStockAlertLevel()` (`'out' | 'low' | 'ok'`), `getLowStockItems()`, `sortInventoryByUrgency()`, `formatLowStockItemSummary()`, `detectLowStockCrossings()`, and `formatLowStockToastMessage()` (triggering strictly `< threshold`, default `5`, so `5` is OK and `< 5` warns), plus `useLowStockAlert()` firing instant toast warnings whenever sales or adjustments drop an ingredient below threshold or to `0`.
+  - **Red Sidebar Badge, Workspace Banner & Inventory Modal Filters (`src/components/LowStockBanner.tsx`, `src/components/Sidebar.tsx`, `src/components/InventoryModal.tsx`, `src/components/LiveStockPanel.tsx`, `src/App.tsx`):** Highlighted Sidebar `Inventory` in red with pulsing exact low-stock count pill and mobile menu dot for `OWNER`/`MANAGER`, added a persistent red `LowStockBanner` listing exact item names and remaining quantities with 1-click `Open Inventory` (`initialFilter="low"`), added an in-modal red low-stock summary card, `All` / `Low Stock` filter pills, urgency sorting, and `OUT OF STOCK` / `LOW (< threshold)` row styling in `InventoryModal` + `LiveStockPanel` (`< 5` aligned + header red badge).
+  - Added 8 unit & SSR regression tests across `tests/lowStock.test.ts` (4) and `tests/lowStockUi.test.tsx` (4).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **44 passed (44)** test files, **250 passed (250)** tests (`12.31s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2022 modules transformed.`, built in `2.33s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `15` pre-existing warnings on `140` files).
+- `cd hungrybirds-pos-modern && npm test` → **48 passed (48)** test files, **263 passed (263)** tests (`14.62s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2025 modules transformed.`, built in `2.63s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `147` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, including Tailwind CSS sync match).
 - Repo root `npm test` → **4 passed (4)** test files, **60 passed (60)** tests (prior check; root files untouched); `npm run lint` → **EXIT 0** (`0 errors`, `3` ignored-file warnings, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
@@ -185,7 +192,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 250 Vitest unit & regression tests
+npm test          # Run 263 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
