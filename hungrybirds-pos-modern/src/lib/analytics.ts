@@ -1,5 +1,5 @@
 import { db } from './db';
-import { computeSaleLiveCost } from './shift';
+import { computeSaleLiveCost, getClosedShiftReports, getShiftStart } from './shift';
 import { isApproved } from './suppliers';
 import {
   computeCategoryBreakdown,
@@ -11,7 +11,13 @@ import type { CategorySalesRow, SaleCategoryShare } from './categoryAnalytics';
 import { isActiveSale } from './orderSearch';
 import { summarizeSalesPriceOverrides } from './priceOverride';
 import type { PriceOverrideSummary } from './priceOverride';
-import type { Expense, Sale } from './db/types';
+import {
+  buildBucketsForWindow,
+  filterSalesForResolvedWindow,
+  resolveAnalyticsTimeWindow,
+} from './analyticsFilter';
+import type { AnalyticsTimeFilter, ResolvedTimeWindow } from './analyticsFilter';
+import type { Category, Customer, Expense, InventoryItem, MenuItem, Recipe, Sale } from './db/types';
 
 export type { CategorySalesRow, SaleCategoryShare };
 export { computeCategoryBreakdown, computeSaleCategoryShares, resolveLineCategory };
@@ -159,22 +165,34 @@ export interface AnalyticsReport {
   categoryBreakdown: CategorySalesRow[];
 }
 
-export async function getAnalytics(period: Period, categoryId?: string): Promise<AnalyticsReport> {
-  const [sales, customers, menu, categories] = await Promise.all([
-    db.sales.toArray(),
-    db.customers.toArray(),
-    db.menu.toArray(),
-    Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
-  ]);
-  const { buckets, caption } = getBuckets(period);
-  const from = buckets[0].start;
-  const to = buckets[buckets.length - 1].end;
-  const inPeriod = sales.filter((sale) => {
-    if (!isActiveSale(sale)) return false;
-    const at = new Date(sale.timestamp).getTime();
-    return Number.isFinite(at) && at >= from && at < to;
-  });
+export interface FilteredAnalyticsReport extends AnalyticsReport {
+  totalSales: number;
+  totalDiscounts: number;
+  avgOrderValue: number;
+  windowLabel: string;
+  windowDetail: string;
+  windowKind: ResolvedTimeWindow['kind'];
+  crossesMidnight: boolean;
+  granularity: 'hourly' | 'daily';
+}
 
+function buildAnalyticsCore({
+  inPeriod,
+  buckets,
+  caption,
+  customers,
+  menu,
+  categories,
+  categoryId,
+}: {
+  inPeriod: Sale[];
+  buckets: Bucket[];
+  caption: string;
+  customers: Customer[];
+  menu: MenuItem[];
+  categories: Category[];
+  categoryId?: string;
+}): AnalyticsReport & { totalSales: number; totalDiscounts: number; avgOrderValue: number } {
   const items = new Map<string, Ranking>();
   const people = new Map<string, Ranking>();
   const profiles = new Map(customers.map((c) => [c.phone || c.id, c.name]));
@@ -183,6 +201,8 @@ export async function getAnalytics(period: Period, categoryId?: string): Promise
   const categoryBreakdown = computeCategoryBreakdown(inPeriod, menu, categories);
 
   let matchedOrders = 0;
+  let totalSales = 0;
+  let totalDiscounts = 0;
 
   for (const sale of inPeriod) {
     const at = new Date(sale.timestamp).getTime();
@@ -194,8 +214,18 @@ export async function getAnalytics(period: Period, categoryId?: string): Promise
     const saleContribution = activeShare
       ? activeShare.netRevenue
       : Math.max(0, amount(sale) - (Number(sale.refundedAmount) || 0));
+    const saleDiscount = activeShare
+      ? Math.max(0, Math.round((activeShare.grossRevenue - activeShare.netRevenue) * 100) / 100)
+      : Number(sale.discountAmount) || 0;
 
-    const bucket = buckets.find((b) => at >= b.start && at < b.end);
+    totalSales += saleContribution;
+    totalDiscounts += saleDiscount;
+
+    const bucket =
+      buckets.find((b) => at >= b.start && at < b.end) ??
+      (buckets.length > 0 && at === buckets[buckets.length - 1].end
+        ? buckets[buckets.length - 1]
+        : undefined);
     if (bucket) {
       bucket.amount += saleContribution;
       bucket.orders++;
@@ -232,6 +262,83 @@ export async function getAnalytics(period: Period, categoryId?: string): Promise
     topItems: [...items.values()].sort((a, b) => b.metric - a.metric || b.detail - a.detail).slice(0, 5),
     topCustomers: [...people.values()].sort((a, b) => b.metric - a.metric || b.detail - a.detail).slice(0, 5),
     categoryBreakdown,
+    totalSales: Math.round(totalSales * 100) / 100,
+    totalDiscounts: Math.round(totalDiscounts * 100) / 100,
+    avgOrderValue: matchedOrders > 0 ? Math.round((totalSales / matchedOrders) * 100) / 100 : 0,
+  };
+}
+
+export async function getAnalytics(period: Period, categoryId?: string): Promise<AnalyticsReport> {
+  const [sales, customers, menu, categories] = await Promise.all([
+    db.sales.toArray(),
+    db.customers.toArray(),
+    db.menu.toArray(),
+    Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
+  ]);
+  const { buckets, caption } = getBuckets(period);
+  const from = buckets[0].start;
+  const to = buckets[buckets.length - 1].end;
+  const inPeriod = sales.filter((sale) => {
+    if (!isActiveSale(sale)) return false;
+    const at = new Date(sale.timestamp).getTime();
+    return Number.isFinite(at) && at >= from && at < to;
+  });
+
+  const core = buildAnalyticsCore({
+    inPeriod,
+    buckets,
+    caption,
+    customers,
+    menu,
+    categories,
+    categoryId,
+  });
+  return {
+    buckets: core.buckets,
+    caption: core.caption,
+    orderCount: core.orderCount,
+    topItems: core.topItems,
+    topCustomers: core.topCustomers,
+    categoryBreakdown: core.categoryBreakdown,
+  };
+}
+
+/** Evaluates Sales Analytics for any Shift, Day + Clock-Time Window, Date Range, or Quick preset filter. */
+export async function getAnalyticsForFilter(
+  filter: AnalyticsTimeFilter,
+  categoryId?: string,
+  now?: Date,
+): Promise<FilteredAnalyticsReport> {
+  const [sales, customers, menu, categories, currentShiftStart, closedShifts] = await Promise.all([
+    db.sales.toArray(),
+    db.customers.toArray(),
+    db.menu.toArray(),
+    Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
+    getShiftStart(),
+    getClosedShiftReports(),
+  ]);
+
+  const window = resolveAnalyticsTimeWindow(filter, { currentShiftStart, closedShifts, now });
+  const { buckets, granularity } = buildBucketsForWindow(window);
+  const inPeriod = filterSalesForResolvedWindow(sales, window, currentShiftStart);
+
+  const core = buildAnalyticsCore({
+    inPeriod,
+    buckets,
+    caption: window.caption,
+    customers,
+    menu,
+    categories,
+    categoryId,
+  });
+
+  return {
+    ...core,
+    windowLabel: window.label,
+    windowDetail: window.detail,
+    windowKind: window.kind,
+    crossesMidnight: window.crossesMidnight,
+    granularity,
   };
 }
 
@@ -243,6 +350,53 @@ export interface PnlReport {
   net: number;
   orderCount: number;
   priceOverrides: PriceOverrideSummary;
+}
+
+export interface FilteredPnlReport extends PnlReport {
+  windowLabel: string;
+  windowDetail: string;
+  windowKind: ResolvedTimeWindow['kind'];
+  crossesMidnight: boolean;
+}
+
+function buildPnlCore({
+  inRange,
+  approvedExpenses,
+  recipes,
+  inventoryById,
+  menuById,
+}: {
+  inRange: Sale[];
+  approvedExpenses: Expense[];
+  recipes: Recipe[];
+  inventoryById: Map<string, InventoryItem>;
+  menuById: Map<string, MenuItem>;
+}): PnlReport {
+  const totalSales = inRange.reduce(
+    (sum, s) => sum + Math.max(0, amount(s) - (Number(s.refundedAmount) || 0)),
+    0,
+  );
+
+  // Closed-shift sales use their locked cost snapshot; live-shift sales dynamically
+  // recalculate from the latest inventory unit costs strictly from recipe deductions.
+  const cogs = inRange.reduce((sum, sale) => {
+    if (sale.lockedCost !== undefined) return sum + (Number(sale.lockedCost) || 0);
+    return sum + computeSaleLiveCost(sale, recipes, inventoryById, menuById);
+  }, 0);
+
+  const totalExpenses = approvedExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const grossProfit = totalSales - cogs;
+  const priceOverrides = summarizeSalesPriceOverrides(inRange);
+
+  return {
+    sales: totalSales,
+    cogs,
+    grossProfit,
+    expenses: totalExpenses,
+    net: grossProfit - totalExpenses,
+    orderCount: inRange.length,
+    priceOverrides,
+  };
 }
 
 export function parseLocalDateBoundary(dateStr: string, endOfDay = false): number {
@@ -275,31 +429,45 @@ export async function getPnl(startDate: string, endDate: string): Promise<PnlRep
   const inventoryById = new Map(inventory.map((item) => [item.id, item]));
   const menuById = new Map(menu.map((m) => [m.id, m]));
   const inRange = sales.filter((s) => isActiveSale(s) && between(s.timestamp));
-  const totalSales = inRange.reduce(
-    (sum, s) => sum + Math.max(0, amount(s) - (Number(s.refundedAmount) || 0)),
-    0,
-  );
+  const approvedExpenses = expenses.filter((e: Expense) => isApproved(e) && between(e.timestamp));
 
-  // Closed-shift sales use their locked cost snapshot; live-shift sales dynamically
-  // recalculate from the latest inventory unit costs strictly from recipe deductions.
-  const cogs = inRange.reduce((sum, sale) => {
-    if (sale.lockedCost !== undefined) return sum + (Number(sale.lockedCost) || 0);
-    return sum + computeSaleLiveCost(sale, recipes, inventoryById, menuById);
-  }, 0);
+  return buildPnlCore({ inRange, approvedExpenses, recipes, inventoryById, menuById });
+}
 
-  const totalExpenses = expenses
-    .filter((e: Expense) => isApproved(e) && between(e.timestamp))
-    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+/** Evaluates Profit & Loss for any Shift, Day + Clock-Time Window, Date Range, or Quick preset filter. */
+export async function getPnlForFilter(
+  filter: AnalyticsTimeFilter,
+  now?: Date,
+): Promise<FilteredPnlReport> {
+  const [sales, expenses, inventory, recipes, menu, currentShiftStart, closedShifts] = await Promise.all([
+    db.sales.toArray(),
+    db.expenses.toArray(),
+    db.inventory.toArray(),
+    db.recipes.toArray(),
+    Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
+    getShiftStart(),
+    getClosedShiftReports(),
+  ]);
 
-  const grossProfit = totalSales - cogs;
-  const priceOverrides = summarizeSalesPriceOverrides(inRange);
+  const window = resolveAnalyticsTimeWindow(filter, { currentShiftStart, closedShifts, now });
+  const inRange = filterSalesForResolvedWindow(sales, window, currentShiftStart);
+  const approvedExpenses = expenses.filter((e: Expense) => {
+    if (!isApproved(e)) return false;
+    const at = new Date(e.timestamp).getTime();
+    if (!Number.isFinite(at)) return false;
+    if (window.kind === 'current-shift') return at >= window.from;
+    return at >= window.from && at <= window.to;
+  });
+
+  const inventoryById = new Map(inventory.map((item) => [item.id, item]));
+  const menuById = new Map(menu.map((m) => [m.id, m]));
+  const core = buildPnlCore({ inRange, approvedExpenses, recipes, inventoryById, menuById });
+
   return {
-    sales: totalSales,
-    cogs,
-    grossProfit,
-    expenses: totalExpenses,
-    net: grossProfit - totalExpenses,
-    orderCount: inRange.length,
-    priceOverrides,
+    ...core,
+    windowLabel: window.label,
+    windowDetail: window.detail,
+    windowKind: window.kind,
+    crossesMidnight: window.crossesMidnight,
   };
 }

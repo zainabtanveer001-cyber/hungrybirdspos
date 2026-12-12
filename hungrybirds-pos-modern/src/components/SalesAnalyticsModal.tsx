@@ -2,37 +2,47 @@ import { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
-import { getAnalytics, getPeriodSummary } from '../lib/analytics';
-import type { AnalyticsReport, Period } from '../lib/analytics';
+import { getAnalyticsForFilter, getPeriodSummary } from '../lib/analytics';
+import type { FilteredAnalyticsReport } from '../lib/analytics';
+import { defaultAnalyticsFilter } from '../lib/analyticsFilter';
+import type { AnalyticsTimeFilter } from '../lib/analyticsFilter';
+import { getClosedShiftReports, getShiftStart } from '../lib/shift';
 import { datedFilename, downloadCsv } from '../lib/export';
 import { formatAmount } from '../lib/format';
+import { AnalyticsFilterBar } from './AnalyticsFilterBar';
 import { Modal } from './Modal';
 
-const PERIODS: Array<{ key: Period; label: string }> = [
-  { key: 'day', label: 'Today' },
-  { key: 'week', label: 'This week' },
-  { key: 'month', label: 'This month' },
-];
-
-export function SalesAnalyticsModal({ onClose }: { onClose: () => void }) {
-  const [period, setPeriod] = useState<Period>('week');
+export function SalesAnalyticsModal({
+  onClose,
+  initialFilter,
+}: {
+  onClose: () => void;
+  initialFilter?: AnalyticsTimeFilter;
+}) {
+  const [filter, setFilter] = useState<AnalyticsTimeFilter>(
+    () => initialFilter ?? defaultAnalyticsFilter(),
+  );
   const [category, setCategory] = useState<string>('');
-  const [report, setReport] = useState<AnalyticsReport | null>(null);
+  const [report, setReport] = useState<FilteredAnalyticsReport | null>(null);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof getPeriodSummary>> | null>(null);
   const categories = useLive(() => db.categories.toArray(), []) ?? [];
+  const closedShifts = useLive(() => getClosedShiftReports(), []) ?? [];
+  const currentShiftStart = useLive(() => getShiftStart(), []) ?? '';
 
   useEffect(() => {
     let active = true;
     const filterId = category || undefined;
-    Promise.all([getAnalytics(period, filterId), getPeriodSummary(filterId)]).then(([nextReport, nextSummary]) => {
-      if (!active) return;
-      setReport(nextReport);
-      setSummary(nextSummary);
-    });
+    Promise.all([getAnalyticsForFilter(filter, filterId), getPeriodSummary(filterId)]).then(
+      ([nextReport, nextSummary]) => {
+        if (!active) return;
+        setReport(nextReport);
+        setSummary(nextSummary);
+      },
+    );
     return () => {
       active = false;
     };
-  }, [period, category]);
+  }, [filter, category]);
 
   const activeCategoryName = category
     ? categories.find((c) => c.id === category)?.name ??
@@ -47,7 +57,7 @@ export function SalesAnalyticsModal({ onClose }: { onClose: () => void }) {
       ['Category', 'Period', 'Net Revenue (Rs)', 'Gross Revenue (Rs)', 'Units Sold', 'Orders', 'Share %'],
       rows.map((row) => [
         row.categoryName,
-        PERIODS.find((p) => p.key === period)?.label ?? period,
+        report?.windowLabel ?? filter.mode,
         row.netRevenue.toFixed(2),
         row.grossRevenue.toFixed(2),
         row.unitsSold,
@@ -79,22 +89,14 @@ export function SalesAnalyticsModal({ onClose }: { onClose: () => void }) {
           />
         </div>
 
+        <AnalyticsFilterBar
+          filter={filter}
+          onChange={setFilter}
+          currentShiftStart={currentShiftStart}
+          closedShifts={closedShifts}
+        />
+
         <div className="flex flex-wrap items-center gap-2">
-          {PERIODS.map(({ key, label }) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setPeriod(key)}
-              aria-pressed={period === key}
-              className={`text-xs font-semibold px-3 min-h-9 rounded-[8px] border transition ${
-                period === key
-                  ? 'bg-[#2941e0] text-white border-[#2941e0]'
-                  : 'bg-white text-[#273238] border-[#788991] hover:bg-[#eff6ff]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value)}
@@ -118,13 +120,63 @@ export function SalesAnalyticsModal({ onClose }: { onClose: () => void }) {
           )}
         </div>
 
+        <section
+          aria-label="Selected period summary"
+          className="p-3.5 rounded-2xl bg-[#eff6ff]/70 border border-[#c7d9ff] space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wide text-[#2941e0]">
+                Selected View{activeCategoryName ? ` · ${activeCategoryName}` : ''}
+              </p>
+              <p className="text-xs font-semibold text-[#000000]">
+                {report?.windowLabel ?? 'Loading…'}
+                {report?.windowDetail ? (
+                  <span className="font-normal text-[#526066]"> · {report.windowDetail}</span>
+                ) : null}
+              </p>
+            </div>
+            {report?.crossesMidnight && (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-semibold">
+                Crosses midnight (+1 day)
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="p-2.5 rounded-xl bg-white border border-[#e0edff]">
+              <p className="text-[11px] font-semibold text-[#526066]">Net Sales</p>
+              <p className="font-display text-sm font-bold text-[#000000] tabular-nums mt-0.5">
+                {formatAmount(report?.totalSales ?? 0)}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white border border-[#e0edff]">
+              <p className="text-[11px] font-semibold text-[#526066]">Orders</p>
+              <p className="font-display text-sm font-bold text-[#000000] tabular-nums mt-0.5">
+                {report?.orderCount ?? 0}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white border border-[#e0edff]">
+              <p className="text-[11px] font-semibold text-[#526066]">Discounts</p>
+              <p className="font-display text-sm font-bold text-[#000000] tabular-nums mt-0.5">
+                {formatAmount(report?.totalDiscounts ?? 0)}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-white border border-[#e0edff]">
+              <p className="text-[11px] font-semibold text-[#526066]">Avg Bill</p>
+              <p className="font-display text-sm font-bold text-[#000000] tabular-nums mt-0.5">
+                {formatAmount(report?.avgOrderValue ?? 0)}
+              </p>
+            </div>
+          </div>
+        </section>
+
         <section className="p-3.5 bg-white rounded-2xl border border-[#e0edff]">
           <p className="text-xs font-semibold text-[#526066] mb-1">
             {report?.caption ?? 'Loading…'}
             {activeCategoryName ? ` · ${activeCategoryName}` : ''}
           </p>
           {report && report.orderCount > 0 ? (
-            <TrendChart buckets={report.buckets} period={period} />
+            <TrendChart buckets={report.buckets} granularity={report.granularity} />
           ) : (
             <div className="min-h-[180px] flex items-center justify-center text-xs text-[#616f75]">
               No sales recorded for this {activeCategoryName ? `${activeCategoryName} filter` : 'period'}
@@ -225,7 +277,13 @@ function Stat({ label, value, note }: { label: string; value?: number; note: str
   );
 }
 
-function TrendChart({ buckets, period }: { buckets: AnalyticsReport['buckets']; period: Period }) {
+function TrendChart({
+  buckets,
+  granularity,
+}: {
+  buckets: FilteredAnalyticsReport['buckets'];
+  granularity: 'hourly' | 'daily';
+}) {
   const width = 760;
   const height = 240;
   const pad = { top: 18, right: 18, bottom: 34, left: 64 };
@@ -240,7 +298,8 @@ function TrendChart({ buckets, period }: { buckets: AnalyticsReport['buckets']; 
   }));
   const line = points.map((p) => `${p.x},${p.y}`).join(' ');
   const area = `${pad.left},${pad.top + plotH} ${line} ${pad.left + plotW},${pad.top + plotH}`;
-  const step = period === 'month' ? 5 : period === 'day' ? 3 : 1;
+  const targetTicks = granularity === 'hourly' ? 8 : 7;
+  const step = Math.max(1, Math.ceil(buckets.length / targetTicks));
 
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto" role="img" aria-label="Sales trend chart">
@@ -277,10 +336,10 @@ function TrendChart({ buckets, period }: { buckets: AnalyticsReport['buckets']; 
 
 function Rankings({ title, rows, empty, metric, detail }: {
   title: string;
-  rows: AnalyticsReport['topItems'];
+  rows: FilteredAnalyticsReport['topItems'];
   empty: string;
-  metric: (row: AnalyticsReport['topItems'][number]) => string;
-  detail: (row: AnalyticsReport['topItems'][number]) => string;
+  metric: (row: FilteredAnalyticsReport['topItems'][number]) => string;
+  detail: (row: FilteredAnalyticsReport['topItems'][number]) => string;
 }) {
   const max = Math.max(1, ...rows.map((r) => r.metric));
   return (

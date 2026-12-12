@@ -1,64 +1,57 @@
 import { useState } from 'react';
-import { getPnl } from '../lib/analytics';
+import { getPnlForFilter } from '../lib/analytics';
+import { defaultAnalyticsFilter } from '../lib/analyticsFilter';
+import type { AnalyticsTimeFilter } from '../lib/analyticsFilter';
+import { getClosedShiftReports, getShiftStart } from '../lib/shift';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
+import { AnalyticsFilterBar } from './AnalyticsFilterBar';
 import { Modal } from './Modal';
 
-const iso = (date: Date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-
-export function ProfitLossModal({ onClose }: { onClose: () => void }) {
-  const [start, setStart] = useState(() => iso(new Date()));
-  const [end, setEnd] = useState(() => iso(new Date()));
-  const report = useLive(() => getPnl(start, end), [start, end]) ?? null;
-
-  function preset(range: 'today' | 'month') {
-    const now = new Date();
-    setStart(range === 'today' ? iso(now) : iso(new Date(now.getFullYear(), now.getMonth(), 1)));
-    setEnd(iso(now));
-  }
+export function ProfitLossModal({
+  onClose,
+  initialFilter,
+}: {
+  onClose: () => void;
+  initialFilter?: AnalyticsTimeFilter;
+}) {
+  const [filter, setFilter] = useState<AnalyticsTimeFilter>(
+    () => initialFilter ?? defaultAnalyticsFilter(),
+  );
+  const closedShifts = useLive(() => getClosedShiftReports(), []) ?? [];
+  const currentShiftStart = useLive(() => getShiftStart(), []) ?? '';
+  const report = useLive(() => getPnlForFilter(filter), [filter]) ?? null;
 
   const net = report?.net ?? 0;
 
   return (
     <Modal title="Profit & Loss" onClose={onClose} wide>
       <div className="space-y-4">
-        <div className="flex flex-wrap items-end gap-2.5">
-          <label className="block">
-            <span className="block text-xs font-medium text-[#273238] mb-1">From</span>
-            <input
-              type="date"
-              value={start}
-              onChange={(e) => setStart(e.target.value)}
-              aria-label="Report start date"
-              className="px-3 h-10 text-xs border border-[#788991] rounded-[10px] bg-white text-[#000000] focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0]"
-            />
-          </label>
-          <label className="block">
-            <span className="block text-xs font-medium text-[#273238] mb-1">To</span>
-            <input
-              type="date"
-              value={end}
-              onChange={(e) => setEnd(e.target.value)}
-              aria-label="Report end date"
-              className="px-3 h-10 text-xs border border-[#788991] rounded-[10px] bg-white text-[#000000] focus:outline-none focus:ring-2 focus:ring-[#2941e0] focus:border-[#2941e0]"
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => preset('today')}
-            className="px-3.5 h-10 text-xs font-semibold rounded-[8px] border border-[#788991] bg-white text-[#273238] hover:bg-[#eff6ff] hover:border-[#2941e0] transition"
-          >
-            Today
-          </button>
-          <button
-            type="button"
-            onClick={() => preset('month')}
-            className="px-3.5 h-10 text-xs font-semibold rounded-[8px] border border-[#788991] bg-white text-[#273238] hover:bg-[#eff6ff] hover:border-[#2941e0] transition"
-          >
-            This month
-          </button>
-        </div>
+        <AnalyticsFilterBar
+          filter={filter}
+          onChange={setFilter}
+          currentShiftStart={currentShiftStart}
+          closedShifts={closedShifts}
+        />
+
+        {report && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[#eff6ff]/70 border border-[#c7d9ff] text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold uppercase tracking-wide text-[#2941e0] text-[11px]">
+                Viewing:
+              </span>
+              <span className="font-semibold text-[#000000]">{report.windowLabel}</span>
+              {report.windowDetail && (
+                <span className="text-[#526066]">· {report.windowDetail}</span>
+              )}
+            </div>
+            {report.crossesMidnight && (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-semibold">
+                Crosses midnight (+1 day)
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
