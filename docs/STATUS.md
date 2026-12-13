@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 56 (Legacy v1 Root & Dead-Code Cleanup)
+- **Current Phase:** Phase 3 Complete — Slice 57 (Google Contacts 2-Way Sync & vCard/CSV Import-Export)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-13
 
@@ -184,11 +184,16 @@
 - **Slice 56 — Legacy v1 Root & Unused Export Cleanup:**
   - Removed superseded legacy v1 root app, prompt drafts, and root toolchain (`app.js`, `db.js`, root `index.html`, `export-data.html`, root `sw.js`, root `manifest.json`, `icon.svg`, `IMPROVEMENT_PROMPT.md`, `pos-ui-professionalization-prompt.md`, root `tests/*.js`, root `package.json`/`package-lock.json`, `.eslintrc.js`, `.eslintignore`, `tailwind.config.cjs`, `tailwind.css`, root `tsconfig.json`, `vitest.config.js`, and unused root audio/image assets) while preserving `firestore.rules`, `vercel.json`, `netlify.toml`, `CHANGELOG.md`, and `docs/`.
   - Removed unreferenced file and dead exports inside `hungrybirds-pos-modern/src`: unused `src/App.css`, `CLOSED_SHIFT_MANUAL_COSTS_KEY` / `ClosedShiftManualCost` / `getClosedShiftManualCosts()` in `src/lib/shift.ts`, `recordShiftStockDelta()` in `src/lib/inventory.ts`, `PRINTER_SERVICE` / `PRINTER_CHARACTERISTIC` / `setUsbPrinterDevice()` in `src/lib/printer.ts`, and `LoyaltySettings` in `src/lib/db/types.ts`.
+- **Slice 57 — Google Contacts 2-Way Sync (Shop Gmail) & vCard/CSV Import-Export:**
+  - **Phone Normalization, Deduplication & vCard/CSV Backup (`src/lib/phoneContacts.ts`, `src/lib/customers.ts`, `src/lib/export.ts`, `src/lib/db/types.ts`, `src/lib/syncMap.ts`):** Added canonical Pakistan/international phone mapping (`formatPosCustomerPhone()`, `toGooglePhoneFormat()`, `findCustomerByCanonicalPhone()`), non-destructive contact merge (`mergeExternalContactIntoCustomer()`, `importPhoneContactsToDb()`) preserving all customer orders/spend/loyalty, RFC 2426 `.vcf` export (`downloadVcf()`, `exportCustomersToVcf()`), vCard 2.1/3.0/4.0 + Google CSV/CRM CSV parsers (`parseImportedContactsFile()`), and preserved Google/source fields across Firestore customer sync (`mergeCustomerRecords()`, `reconcileCustomersFromSales()`).
+  - **Zero-Server Google OAuth & People API v1 Sync (`src/lib/googleContacts.ts`, `src/hooks/useGoogleContactsSync.ts`, `src/lib/sync.ts`, `src/lib/backup.ts`, `vercel.json`, `netlify.toml`):** Added in-memory-only GIS token management (cleared on disconnect/logout), `googleContactsConfig` setting sync (while protecting local `googleContacts.syncState`), `ensureGoogleContactGroup()` (`Hungry Birds Customers` label), incremental `syncToken` 2-way polling every 2 minutes with HTTP `410`/`401` recovery, non-destructive `syncSingleCustomerToGoogle()` auto-push on checkout and CRM edits, and updated production CSP headers for `https://accounts.google.com`.
+  - **CRM UI, RBAC & Delivery Auto-Fill (`src/components/GoogleContactsSyncPanel.tsx`, `src/components/CustomersModal.tsx`, `src/components/CustomerPanel.tsx`, `src/App.tsx`):** Added Owner/Manager-only Google Sync card (with 1-click Reconnect CTA, sync scope toggle, and built-in 4-step setup guide), `Import .vcf / CSV`, `Export Phone (.vcf)` for all roles, `Google`/`Phone` badges, and checkout phone/address auto-fill.
+  - Added 14 unit & SSR tests across `tests/phoneContacts.test.ts` (5), `tests/googleContacts.test.ts` (6), and `tests/googleContactsUi.test.tsx` (3).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **50 passed (50)** test files, **270 passed (270)** tests (`13.87s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2027 modules transformed.`, built in `2.07s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `152` files).
+- `cd hungrybirds-pos-modern && npm test` → **53 passed (53)** test files, **284 passed (284)** tests (`19.67s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2031 modules transformed.`, built in `13.19s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `159` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -202,7 +207,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 270 Vitest unit & regression tests
+npm test          # Run 284 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
