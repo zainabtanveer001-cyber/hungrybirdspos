@@ -350,6 +350,12 @@ export interface Customer {
   lastVisit?: string;
   createdAt: string;
   updatedAt: string;
+  /** Google People API resource name (`people/c...`) once linked with Google Contacts. */
+  googleResourceName?: string;
+  /** Latest Google People API ETag used for safe optimistic updates. */
+  googleEtag?: string;
+  /** Origin of the profile (`'POS'`, `'GOOGLE'`, or `'VCARD'`). */
+  source?: 'POS' | 'GOOGLE' | 'VCARD';
 }
 
 export interface LoyaltyReward {

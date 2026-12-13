@@ -41,7 +41,18 @@ export function CustomerPanel({
       if (!active) return;
       setLookup(found ?? null);
       setNewCustomer(!found);
-      if (found && !customer.name) onChange({ ...customer, name: found.name });
+      if (found) {
+        const nextName = !customer.name && found.name ? found.name : customer.name;
+        const nextAddress =
+          orderType === 'DELIVERY' && !customer.address && found.address ? found.address : customer.address;
+        if (nextName !== customer.name || nextAddress !== customer.address) {
+          onChange({
+            ...customer,
+            ...(nextName ? { name: nextName } : {}),
+            ...(nextAddress ? { address: nextAddress } : {}),
+          });
+        }
+      }
     });
     return () => {
       active = false;

@@ -34,6 +34,10 @@ export function downloadJson(filename: string, json: string): void {
   download(filename, new Blob([json], { type: 'application/json' }));
 }
 
-export function datedFilename(prefix: string): string {
-  return `${prefix}_${new Date().toISOString().slice(0, 10)}.csv`;
+export function downloadVcf(filename: string, vcfContent: string): void {
+  download(filename, new Blob([vcfContent], { type: 'text/vcard;charset=utf-8;' }));
+}
+
+export function datedFilename(prefix: string, ext = 'csv'): string {
+  return `${prefix}_${new Date().toISOString().slice(0, 10)}.${ext}`;
 }

@@ -69,6 +69,8 @@ import { KitchenDisplayModal } from './components/KitchenDisplayModal';
 import { LowStockBanner } from './components/LowStockBanner';
 import { useOrderAlert } from './hooks/useOrderAlert';
 import { useLowStockAlert } from './hooks/useLowStockAlert';
+import { useGoogleContactsSync } from './hooks/useGoogleContactsSync';
+import { disconnectGoogleContacts } from './lib/googleContacts';
 import type { CartItem, CustomerInfo, MenuItem, ModifierGroup, OnlineOrder, PaymentDetail, Sale, User, UserRole } from './lib/db/types';
 
 type Session = { username: string; role: UserRole };
@@ -209,6 +211,11 @@ function App() {
   const canSeeLowStock = session?.role === 'OWNER' || session?.role === 'MANAGER';
   const { lowStockItems, threshold: lowStockThreshold } = useLowStockAlert(
     Boolean(canSeeLowStock),
+    notify,
+  );
+  const googleContactsSync = useGoogleContactsSync(
+    Boolean(canSeeLowStock),
+    session?.username || 'Staff',
     notify,
   );
 
@@ -431,6 +438,9 @@ function App() {
         onlineOrderLocalId: activeOnlineOrder?.id,
       });
       await closeOnlineOrder(saleId).catch((err) => console.warn('Failed to update online order status:', err));
+      if (saleCustomer?.phone) {
+        void googleContactsSync.pushCustomer(saleCustomer.phone);
+      }
       const sale: Sale = {
         id: saleId,
         timestamp: new Date().toISOString(),
@@ -509,6 +519,7 @@ function App() {
   }
 
   function handleLogout() {
+    disconnectGoogleContacts(false);
     signOut();
     setSession(null);
     resetOrder();
@@ -965,6 +976,8 @@ function App() {
       {customersOpen && (
         <CustomersModal
           username={session.username}
+          role={session.role}
+          googleSync={googleContactsSync}
           notify={notify}
           onClose={() => setCustomersOpen(false)}
         />

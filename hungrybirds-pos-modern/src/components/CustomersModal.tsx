@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { ChevronLeft, Download, Printer, RefreshCw, Search, Share2 } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ContactRound, Download, Printer, RefreshCw, Search, Share2, Upload } from 'lucide-react';
 import { db } from '../lib/db';
 import { logAudit } from '../lib/audit';
 import {
@@ -8,21 +8,50 @@ import {
   phonesMatchQuery,
   searchSales,
 } from '../lib/orderSearch';
-import { datedFilename, downloadCsv } from '../lib/export';
+import { datedFilename, downloadCsv, downloadVcf } from '../lib/export';
+import { defaultGoogleContactsConfig } from '../lib/googleContacts';
+import {
+  canManageContactsSync,
+  exportCustomersToVcf,
+  importPhoneContactsToDb,
+  parseImportedContactsFile,
+} from '../lib/phoneContacts';
 import { getSaleSharePhone, printReceipt, shareReceipt } from '../lib/receipt';
 import { isSyncEnabled, syncFullHistory } from '../lib/sync';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
+import { GoogleContactsSyncPanel } from './GoogleContactsSyncPanel';
 import { Modal } from './Modal';
-import type { Customer, Sale } from '../lib/db/types';
+import type { GoogleContactsSyncHandle } from '../hooks/useGoogleContactsSync';
+import type { Customer, Sale, UserRole } from '../lib/db/types';
+
+function createFallbackGoogleSync(): GoogleContactsSyncHandle {
+  return {
+    enabled: true,
+    status: 'disconnected',
+    config: defaultGoogleContactsConfig(),
+    lastResult: null,
+    syncing: false,
+    connect: async () => {},
+    reconnect: async () => {},
+    disconnect: () => {},
+    syncNow: async () => null,
+    updateConfig: async (patch) => ({ ...defaultGoogleContactsConfig(), ...patch }),
+    pushCustomer: async () => {},
+  };
+}
 
 export function CustomersModal({
   onClose,
   username = 'Staff',
+  role,
+  googleSync,
   notify = () => {},
 }: {
   onClose: () => void;
   username?: string;
+  role?: UserRole;
+  googleSync?: GoogleContactsSyncHandle;
   notify?: (message: string) => void;
 }) {
   const rawCustomers = useLive(() => db.customers.toArray(), []);
@@ -31,7 +60,11 @@ export function CustomersModal({
   const [sortOrders, setSortOrders] = useState<'asc' | 'desc' | null>(null);
   const [selected, setSelected] = useState<Customer | null>(null);
   const [syncingHistory, setSyncingHistory] = useState(false);
+  const [importingFile, setImportingFile] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const cloudEnabled = isSyncEnabled();
+  const canManageSync = canManageContactsSync(role);
+  const activeGoogleSync = googleSync ?? createFallbackGoogleSync();
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -79,6 +112,50 @@ export function CustomersModal({
     );
   }
 
+  function exportCustomersVcf() {
+    if (filtered.length === 0) {
+      notify('No customers to export.');
+      return;
+    }
+    const vcf = exportCustomersToVcf(filtered, activeGoogleSync.config.labelName);
+    if (!vcf) {
+      notify('No customers have valid phone numbers for phone export.');
+      return;
+    }
+    downloadVcf(datedFilename('Customers_Phone_Contacts', 'vcf'), vcf);
+    void logAudit('CONTACTS_EXPORTED', `Exported ${filtered.length} customers as vCard (.vcf)`, username);
+    notify(`Exported ${filtered.length} contact${filtered.length === 1 ? '' : 's'} for phone (.vcf).`);
+  }
+
+  async function handleImportContactsFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setImportingFile(true);
+    try {
+      const text = await file.text();
+      const parsed = parseImportedContactsFile(file.name, text);
+      if (parsed.length === 0) {
+        notify('No valid phone contacts found in that .vcf or CSV file.');
+        return;
+      }
+      const res = await importPhoneContactsToDb(parsed, 'VCARD');
+      void logAudit(
+        'CONTACTS_IMPORTED',
+        `Imported contacts from ${file.name} (+${res.added} added, ${res.updated} updated, ${res.skipped} unchanged)`,
+        username,
+      );
+      notify(
+        `Contacts imported: +${res.added} new, ${res.updated} updated${res.skipped > 0 ? ` (${res.skipped} unchanged)` : ''}.`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to import contact file.');
+    } finally {
+      setImportingFile(false);
+    }
+  }
+
   return (
     <Modal title={selected ? 'Customer History' : 'Customer CRM'} onClose={onClose} wide>
       {selected ? (
@@ -88,9 +165,14 @@ export function CustomersModal({
           notify={notify}
           onBack={() => setSelected(null)}
           onUpdate={(c) => setSelected(c)}
+          onSavedName={(c) => {
+            if (canManageSync) void activeGoogleSync.pushCustomer(c.phone);
+          }}
         />
       ) : (
         <div className="space-y-3">
+          {canManageSync && <GoogleContactsSyncPanel sync={activeGoogleSync} notify={notify} />}
+
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[200px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" aria-hidden />
@@ -114,6 +196,34 @@ export function CustomersModal({
                 {syncingHistory ? 'Syncing…' : 'Sync Full History'}
               </button>
             )}
+            {canManageSync && (
+              <>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".vcf,.vcard,.csv,text/vcard,text/csv"
+                  aria-label="Import .vcf or CSV contacts file"
+                  onChange={(e) => void handleImportContactsFile(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={importingFile}
+                  onClick={() => importInputRef.current?.click()}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 h-10 rounded-[10px] border border-[#788991] bg-white hover:bg-[#eff6ff] hover:border-[#2941e0] text-xs font-semibold text-[#273238] transition disabled:opacity-60"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden />
+                  {importingFile ? 'Importing…' : 'Import .vcf / CSV'}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={exportCustomersVcf}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 h-10 rounded-[10px] border border-[#788991] bg-white hover:bg-[#eff6ff] hover:border-[#2941e0] text-xs font-semibold text-[#273238] transition"
+            >
+              <ContactRound className="w-3.5 h-3.5" aria-hidden /> Export Phone (.vcf)
+            </button>
             <button
               type="button"
               onClick={exportCustomersCsv}
@@ -176,10 +286,23 @@ export function CustomersModal({
                   className="w-full p-3 bg-white rounded-xl border border-gray-200 shadow-sm flex justify-between items-center gap-3 text-left hover:bg-purple-50 transition"
                 >
                   <div className="min-w-0">
-                    <p className="font-bold text-sm text-gray-800 truncate">{c.name || 'Unnamed Customer'}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-bold text-sm text-gray-800 truncate">{c.name || 'Unnamed Customer'}</p>
+                      {(c.source === 'GOOGLE' || c.googleResourceName) && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold">
+                          Google
+                        </span>
+                      )}
+                      {c.source === 'VCARD' && !c.googleResourceName && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#eff6ff] border border-[#e0edff] text-[#2941e0] text-[10px] font-semibold">
+                          Phone
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-gray-500">
                       {c.phone} • Last visit: {c.lastVisit ? new Date(c.lastVisit).toLocaleDateString() : '—'}
                     </p>
+                    {c.address && <p className="text-[11px] text-gray-500 truncate">{c.address}</p>}
                   </div>
                   <div className="text-right shrink-0">
                     <p className="font-bold text-purple-700 text-xs">{formatAmount(c.totalSpent || 0)}</p>
@@ -203,12 +326,14 @@ function CustomerHistory({
   notify,
   onBack,
   onUpdate,
+  onSavedName,
 }: {
   customer: Customer;
   username: string;
   notify: (message: string) => void;
   onBack: () => void;
   onUpdate: (c: Customer) => void;
+  onSavedName?: (c: Customer) => void;
 }) {
   const rawSales = useLive(() => db.sales.toArray(), []);
   const sales = useMemo(() => rawSales ?? [], [rawSales]);
@@ -236,6 +361,7 @@ function CustomerHistory({
     const updated = { ...customer, name: trimmed, updatedAt: new Date().toISOString() };
     await db.customers.put(updated);
     onUpdate(updated);
+    onSavedName?.(updated);
     setSaved(true);
     setTimeout(() => setSaved(false), 1800);
   }
@@ -295,6 +421,7 @@ function CustomerHistory({
           </button>
         </div>
         <p className="text-xs text-gray-600">{customer.phone}</p>
+        {customer.address && <p className="text-xs text-gray-600">{customer.address}</p>}
         <div className="flex gap-4 mt-1 text-xs">
           <span>
             <strong className="text-purple-700">{customer.totalOrders || 0}</strong> orders

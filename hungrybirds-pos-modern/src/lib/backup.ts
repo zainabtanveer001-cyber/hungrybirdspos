@@ -18,6 +18,7 @@ export const PROTECTED_SETTING_KEYS = new Set([
   'sync.watermarks',
   'sync.deviceId',
   'sync.localVoids',
+  'googleContacts.syncState',
 ]);
 
 const STRING_KEY_TABLES = new Set(['categories', 'menu', 'inventory', 'suppliers', 'customers', 'waiters']);

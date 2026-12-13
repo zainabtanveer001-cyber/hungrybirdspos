@@ -213,15 +213,47 @@ export function mergeCustomerRecords(
   const maxUpdatedMs = Math.max(localUpdated, remoteUpdated);
   const updatedAt = maxUpdatedMs > 0 ? new Date(maxUpdatedMs).toISOString() : new Date().toISOString();
 
+  const totalOrders = Math.max(Number(local?.totalOrders) || 0, Number(remote.totalOrders) || 0);
+  const localRes = typeof local?.googleResourceName === 'string' ? local.googleResourceName.trim() : '';
+  const remoteRes = typeof remote.googleResourceName === 'string' ? remote.googleResourceName.trim() : '';
+  const googleResourceName =
+    remoteRes && localRes
+      ? remoteUpdated >= localUpdated
+        ? remoteRes
+        : localRes
+      : remoteRes || localRes || undefined;
+
+  const localEtag = typeof local?.googleEtag === 'string' ? local.googleEtag.trim() : '';
+  const remoteEtag = typeof remote.googleEtag === 'string' ? remote.googleEtag.trim() : '';
+  const googleEtag =
+    remoteEtag && localEtag
+      ? remoteUpdated >= localUpdated
+        ? remoteEtag
+        : localEtag
+      : remoteEtag || localEtag || undefined;
+
+  const localSource = local?.source;
+  const remoteSource = remote.source;
+  let source =
+    remoteSource && localSource
+      ? remoteUpdated >= localUpdated
+        ? remoteSource
+        : localSource
+      : remoteSource || localSource;
+  if (!source && totalOrders > 0) source = 'POS';
+
   return {
     id,
     phone,
     name,
     ...(address ? { address } : {}),
-    totalOrders: Math.max(Number(local?.totalOrders) || 0, Number(remote.totalOrders) || 0),
+    totalOrders,
     totalSpent: Math.max(Number(local?.totalSpent) || 0, Number(remote.totalSpent) || 0),
     loyaltyPoints: Math.max(Number(local?.loyaltyPoints) || 0, Number(remote.loyaltyPoints) || 0),
     ...(lastVisit ? { lastVisit } : {}),
+    ...(googleResourceName ? { googleResourceName } : {}),
+    ...(googleEtag ? { googleEtag } : {}),
+    ...(source ? { source } : {}),
     createdAt,
     updatedAt,
   };

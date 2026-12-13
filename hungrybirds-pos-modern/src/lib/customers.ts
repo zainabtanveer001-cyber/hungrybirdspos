@@ -1,6 +1,6 @@
 import { db } from './db';
 import { roundAmount } from './format';
-import { isActiveSale } from './orderSearch';
+import { canonicalPhoneDigits, isActiveSale } from './orderSearch';
 import type { Customer, Sale } from './db/types';
 
 export const LOYALTY_EARN_RATE = 100; // Rs spent per point earned
@@ -33,28 +33,49 @@ function saleCustomerAddress(sale: Sale): string {
   return String(sale.deliveryInfo?.address || sale.customer?.address || '').trim();
 }
 
-export function getCustomer(phone: string | undefined): Promise<Customer | undefined> {
+/**
+ * Resolves a customer profile by exact normalized id or canonical digit core
+ * (so `+92 300 1234567`, `00923001234567`, and `03001234567` find the same profile).
+ */
+export async function findCustomerByCanonicalPhone(phone: string | undefined): Promise<Customer | undefined> {
   const id = normalizePhone(phone);
-  return id ? db.customers.get(id) : Promise.resolve(undefined);
+  if (!id) return undefined;
+  const direct = await db.customers.get(id);
+  if (direct) return direct;
+
+  const targetCanon = canonicalPhoneDigits(phone);
+  if (targetCanon.length < 7 || typeof db.customers.toArray !== 'function') return undefined;
+
+  const all = await db.customers.toArray();
+  return all.find((row) => canonicalPhoneDigits(row.phone || row.id) === targetCanon);
+}
+
+export function getCustomer(phone: string | undefined): Promise<Customer | undefined> {
+  return findCustomerByCanonicalPhone(phone);
 }
 
 /** Port of upsertCustomerRecord — earns points on the paid total, minus what was redeemed. */
 export async function upsertCustomer(
-  customer: { phone?: string; name?: string } | undefined,
+  customer: { phone?: string; name?: string; address?: string } | undefined,
   saleTotal: number,
   redeemedPoints = 0,
 ): Promise<void> {
-  const phone = normalizePhone(customer?.phone);
-  if (!phone) return;
+  const normalized = normalizePhone(customer?.phone);
+  if (!normalized) return;
 
-  const existing = await db.customers.get(phone);
+  const existing = await findCustomerByCanonicalPhone(normalized);
+  const recordId = existing?.id || normalized;
+  const recordPhone = existing?.phone || normalized;
   const earned = Math.floor((Number(saleTotal) || 0) / LOYALTY_EARN_RATE);
   const now = new Date().toISOString();
+  const nextAddress = String(customer?.address || '').trim() || existing?.address;
 
   await db.customers.put({
-    id: phone,
-    phone,
-    name: customer?.name || existing?.name || '',
+    ...(existing ?? {}),
+    id: recordId,
+    phone: recordPhone,
+    name: String(customer?.name || '').trim() || existing?.name || '',
+    ...(nextAddress ? { address: nextAddress } : {}),
     totalOrders: (existing?.totalOrders || 0) + 1,
     totalSpent: (existing?.totalSpent || 0) + (Number(saleTotal) || 0),
     loyaltyPoints: Math.max(0, (existing?.loyaltyPoints || 0) - (Number(redeemedPoints) || 0) + earned),
@@ -73,7 +94,7 @@ export async function adjustCustomerForRefund(sale: Sale, refundAmount: number):
   const amount = Number(refundAmount) || 0;
   if (!phone || amount <= 0) return;
 
-  const existing = await db.customers.get(phone);
+  const existing = await findCustomerByCanonicalPhone(phone);
   if (!existing) return;
 
   const prevNet = Math.max(0, (Number(sale.total) || 0) - (Number(sale.refundedAmount) || 0));
@@ -97,7 +118,7 @@ export async function reverseCustomerSale(sale: Sale): Promise<void> {
   const phone = saleCustomerPhone(sale);
   if (!phone) return;
 
-  const existing = await db.customers.get(phone);
+  const existing = await findCustomerByCanonicalPhone(phone);
   if (!existing) return;
 
   const remainingNet = Math.max(0, (Number(sale.total) || 0) - (Number(sale.refundedAmount) || 0));
@@ -239,6 +260,7 @@ export async function reconcileCustomersFromSales(): Promise<number> {
     }
 
     await db.customers.put({
+      ...(existing ?? {}),
       id: phone,
       phone,
       name: nextName,

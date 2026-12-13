@@ -91,6 +91,7 @@ export const SYNCED_SETTING_KEYS = new Set([
   'receiptSettings',
   'ownerPinHash',
   'posFavoriteCards',
+  'googleContactsConfig',
 ]);
 
 const TIER1_COLLECTIONS = [
