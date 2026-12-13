@@ -1,7 +1,7 @@
 import { db } from './db';
 import { roundAmount } from './format';
-import { canonicalPhoneDigits, isActiveSale } from './orderSearch';
-import type { Customer, Sale } from './db/types';
+import { canonicalPhoneDigits, isActiveSale, phonesMatchQuery } from './orderSearch';
+import type { Customer, CustomerInfo, OrderType, Sale } from './db/types';
 
 export const LOYALTY_EARN_RATE = 100; // Rs spent per point earned
 
@@ -275,4 +275,103 @@ export async function reconcileCustomersFromSales(): Promise<number> {
   }
 
   return updatedCount;
+}
+
+/** Searches saved and phone-synced customers by name, phone digits, or address for instant cart autofill. */
+export function searchCustomerSuggestions(
+  customers: readonly Customer[],
+  rawQuery: string,
+  mode: 'name' | 'phone' = 'name',
+  limit = 6,
+): Customer[] {
+  const query = String(rawQuery || '').trim();
+  if (!query || limit <= 0) return [];
+
+  const qLower = query.toLowerCase();
+  const queryDigits = query.replace(/\D/g, '');
+  const queryCanon = canonicalPhoneDigits(query);
+
+  if (mode === 'phone' && queryDigits.length < 3) {
+    return [];
+  }
+
+  const scored: Array<{ customer: Customer; score: number }> = [];
+  for (const customer of customers) {
+    const phone = String(customer.phone || customer.id || '').trim();
+    if (!phone) continue;
+
+    let score = 0;
+    if (mode === 'phone') {
+      const custDigits = phone.replace(/\D/g, '');
+      const custCanon = canonicalPhoneDigits(phone);
+      if (queryCanon.length >= 7 && (custCanon === queryCanon || custDigits === queryDigits)) {
+        score = 100;
+      } else if (
+        custDigits.startsWith(queryDigits) ||
+        (queryCanon.length >= 2 && custCanon.startsWith(queryCanon))
+      ) {
+        score = 85;
+      } else if (phonesMatchQuery(phone, query, 3)) {
+        score = 65;
+      }
+    } else {
+      const nameLower = String(customer.name || '').trim().toLowerCase();
+      const addressLower = String(customer.address || '').trim().toLowerCase();
+      const words = nameLower ? nameLower.split(/\s+/).filter(Boolean) : [];
+
+      if (nameLower && nameLower === qLower) {
+        score = 100;
+      } else if (nameLower && nameLower.startsWith(qLower)) {
+        score = 90;
+      } else if (words.some((w) => w.startsWith(qLower))) {
+        score = 80;
+      } else if (queryDigits.length >= 3 && phonesMatchQuery(phone, query, 3)) {
+        score = 70;
+      } else if (nameLower && nameLower.includes(qLower)) {
+        score = 65;
+      } else if (qLower.length >= 3 && addressLower && addressLower.includes(qLower)) {
+        score = 45;
+      }
+    }
+
+    if (score > 0) {
+      scored.push({ customer, score });
+    }
+  }
+
+  return scored
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        (b.customer.totalOrders || 0) - (a.customer.totalOrders || 0) ||
+        (b.customer.lastVisit || '').localeCompare(a.customer.lastVisit || '') ||
+        (a.customer.name || a.customer.phone).localeCompare(b.customer.name || b.customer.phone),
+    )
+    .slice(0, limit)
+    .map((entry) => entry.customer);
+}
+
+/** Builds updated cart customer details when selecting an autocomplete suggestion. */
+export function applyCustomerSuggestion(
+  current: CustomerInfo,
+  selected: Customer,
+  _orderType?: OrderType,
+): CustomerInfo {
+  const nextPhone = String(selected.phone || selected.id || '').trim();
+  const nextName = String(selected.name || '').trim() || String(current.name || '').trim();
+  const nextAddress = String(selected.address || '').trim();
+
+  return {
+    ...(nextPhone ? { phone: nextPhone } : {}),
+    ...(nextName ? { name: nextName } : {}),
+    ...(nextAddress ? { address: nextAddress } : {}),
+  };
+}
+
+/** Returns true when the cart customer already matches the candidate by phone and name. */
+export function isCustomerAlreadySelected(current: CustomerInfo, candidate: Customer): boolean {
+  const currentCanon = canonicalPhoneDigits(current.phone);
+  const candidateCanon = canonicalPhoneDigits(candidate.phone || candidate.id);
+  if (currentCanon.length < 5 || currentCanon !== candidateCanon) return false;
+  return (current.name || '').trim().toLowerCase() === (candidate.name || '').trim().toLowerCase();
 }
