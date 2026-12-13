@@ -186,17 +186,27 @@ export function GoogleContactsSyncPanel({
             </button>
           )}
 
-          {(status === 'connected' || status === 'syncing' || status === 'error') && (
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => void sync.syncNow(false)}
-              className="inline-flex items-center gap-1.5 px-3 min-h-9 rounded-[10px] bg-[#047857] hover:bg-[#065f46] text-white text-xs font-semibold transition disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${sync.syncing ? 'animate-spin' : ''}`} aria-hidden />
-              {sync.syncing ? 'Syncing…' : 'Sync Now'}
-            </button>
-          )}
+          {(status === 'connected' || status === 'syncing' || status === 'error') &&
+            (/permission|scope/i.test(sync.error || '') ? (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void sync.connect()}
+                className="inline-flex items-center gap-1.5 px-3 min-h-9 rounded-[10px] bg-[#2941e0] hover:bg-[#1e33bd] text-white text-xs font-semibold transition disabled:opacity-60"
+              >
+                <Link2 className="w-3.5 h-3.5" aria-hidden /> Grant Contacts Permission
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void sync.syncNow(false)}
+                className="inline-flex items-center gap-1.5 px-3 min-h-9 rounded-[10px] bg-[#047857] hover:bg-[#065f46] text-white text-xs font-semibold transition disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${sync.syncing ? 'animate-spin' : ''}`} aria-hidden />
+                {sync.syncing ? 'Syncing…' : 'Sync Now'}
+              </button>
+            ))}
 
           {(status === 'connected' || status === 'expired' || status === 'error') && (
             <button
@@ -362,8 +372,10 @@ export function GoogleContactsSyncPanel({
                     <strong>Google People API</strong>.
                   </li>
                   <li>
-                    Open <strong>Google Auth platform / OAuth consent screen</strong> → choose <strong>External</strong> → add
-                    your shop Gmail under <strong>Test users</strong>.
+                    Open <strong>Google Auth platform → Data Access</strong> → add{' '}
+                    <code>https://www.googleapis.com/auth/contacts</code> and <strong>Audience</strong> → add your shop Gmail
+                    under <strong>Test users</strong>. On Google sign-in, always tick the Contacts permission checkbox before clicking{' '}
+                    <strong>Continue</strong>.
                   </li>
                   <li>
                     Open <strong>Clients / Credentials</strong> → <strong>Create OAuth client ID</strong> → Application type{' '}

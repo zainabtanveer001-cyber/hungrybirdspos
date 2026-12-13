@@ -44,7 +44,10 @@ import {
   getActiveGoogleToken,
   getGoogleSessionSnapshot,
   getGoogleSyncState,
+  GOOGLE_SCOPE_MISSING_MESSAGE,
   GoogleAuthExpiredError,
+  hasGrantedContactsScope,
+  isInsufficientScopeError,
   parseGooglePerson,
   runGoogleContactsSync,
   saveGoogleContactsConfig,
@@ -230,6 +233,53 @@ describe('Google Contacts 2-Way Sync, Checkout Push & Security Headers (Slice 57
     await expect(runGoogleContactsSync({ fetchFn: mock401Fetch })).rejects.toThrow(GoogleAuthExpiredError);
     expect(getActiveGoogleToken()).toBeNull();
     expect(getGoogleSessionSnapshot().status).toBe('expired');
+  });
+
+  it('detects missing contacts scope in token responses and HTTP 403 responses cleanly', async () => {
+    expect(
+      hasGrantedContactsScope(
+        'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/contacts',
+      ),
+    ).toBe(true);
+    expect(hasGrantedContactsScope('openid https://www.googleapis.com/auth/userinfo.email')).toBe(false);
+    expect(hasGrantedContactsScope('https://www.googleapis.com/auth/contacts.readonly')).toBe(false);
+
+    expect(
+      isInsufficientScopeError(403, {
+        error: { status: 'PERMISSION_DENIED', message: 'Request had insufficient authentication scopes.' },
+      }),
+    ).toBe(true);
+    expect(
+      isInsufficientScopeError(403, {
+        error: { status: 'PERMISSION_DENIED', details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] },
+      }),
+    ).toBe(true);
+    expect(isInsufficientScopeError(403, { error: { message: 'Forbidden' } })).toBe(false);
+
+    setInMemoryGoogleSession({
+      accessToken: 'tok_email_only',
+      expiresAt: Date.now() + 3600_000,
+      email: 'hungrybirds319@gmail.com',
+    });
+
+    const mock403ScopeFetch = vi.fn(async () =>
+      jsonResponse(403, {
+        error: {
+          code: 403,
+          message: 'Request had insufficient authentication scopes.',
+          status: 'PERMISSION_DENIED',
+        },
+      }),
+    ) as unknown as typeof fetch;
+
+    await expect(runGoogleContactsSync({ fetchFn: mock403ScopeFetch })).rejects.toThrow(
+      GOOGLE_SCOPE_MISSING_MESSAGE,
+    );
+    expect(getActiveGoogleToken()).toBeNull();
+    expect(getGoogleSessionSnapshot()).toMatchObject({
+      status: 'error',
+      error: GOOGLE_SCOPE_MISSING_MESSAGE,
+    });
   });
 
   it('pushes new checkout customers and non-destructively updates existing Google Contacts on name edit', async () => {

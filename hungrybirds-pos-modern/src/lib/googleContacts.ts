@@ -16,8 +16,33 @@ export const DEFAULT_POLL_INTERVAL_SEC = 120;
 export const MAX_PUSH_PER_SYNC_PASS = 40;
 export const GOOGLE_GSI_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 export const GOOGLE_PEOPLE_BASE_URL = 'https://people.googleapis.com/v1';
-export const GOOGLE_CONTACTS_SCOPES =
-  'https://www.googleapis.com/auth/contacts https://www.googleapis.com/auth/userinfo.email';
+export const GOOGLE_CONTACTS_REQUIRED_SCOPE = 'https://www.googleapis.com/auth/contacts';
+export const GOOGLE_CONTACTS_SCOPES = `${GOOGLE_CONTACTS_REQUIRED_SCOPE} https://www.googleapis.com/auth/userinfo.email`;
+export const GOOGLE_SCOPE_MISSING_MESSAGE =
+  'Contacts permission was not checked on Google sign-in. Click "Grant Contacts Permission", tick "See, edit, download, and permanently delete your contacts" (or Select all), and click Continue.';
+
+/** Verifies Google's granted OAuth scope string contains full Contacts access. */
+export function hasGrantedContactsScope(scopeStr: string | undefined): boolean {
+  if (!scopeStr) return false;
+  return scopeStr
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .includes(GOOGLE_CONTACTS_REQUIRED_SCOPE);
+}
+
+/** Detects Google People API HTTP 403 errors caused by missing Contacts OAuth scope. */
+export function isInsufficientScopeError(status: number, payload: unknown): boolean {
+  if (status !== 403 || !payload || typeof payload !== 'object') return false;
+  const err = (payload as { error?: { message?: unknown; status?: unknown; details?: unknown[] } }).error;
+  if (!err || typeof err !== 'object') return false;
+  const message = typeof err.message === 'string' ? err.message : '';
+  if (/insufficient authentication scopes/i.test(message)) return true;
+  if (typeof err.status === 'string' && err.status === 'PERMISSION_DENIED') {
+    const detailsText = Array.isArray(err.details) ? JSON.stringify(err.details) : '';
+    if (/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient.*scope/i.test(detailsText)) return true;
+  }
+  return false;
+}
 
 export type GoogleContactsSyncStatus =
   | 'disconnected'
@@ -73,6 +98,7 @@ export class GoogleAuthExpiredError extends Error {
 interface GoogleTokenResponse {
   access_token?: string;
   expires_in?: number | string;
+  scope?: string;
   error?: string;
   error_description?: string;
 }
@@ -354,7 +380,7 @@ async function fetchConnectedEmail(accessToken: string, fetchFn: typeof fetch): 
 
 export async function connectGoogleContacts(options?: {
   clientId?: string;
-  prompt?: '' | 'consent' | 'select_account';
+  prompt?: '' | 'consent' | 'select_account' | 'select_account consent';
   loginHint?: string;
   fetchFn?: typeof fetch;
 }): Promise<{ email?: string; expiresAt: number }> {
@@ -437,6 +463,21 @@ export async function connectGoogleContacts(options?: {
   const accessToken = tokenResp.access_token!;
   const detectedEmail = (await fetchConnectedEmail(accessToken, fetchFn)) || hint;
 
+  if (typeof tokenResp.scope === 'string' && !hasGrantedContactsScope(tokenResp.scope)) {
+    activeTokenSession = null;
+    setSessionState('error', {
+      email: detectedEmail,
+      error: GOOGLE_SCOPE_MISSING_MESSAGE,
+    });
+    if (detectedEmail || clientId !== config.clientId) {
+      await saveGoogleContactsConfig({
+        ...(clientId !== config.clientId ? { clientId } : {}),
+        ...(detectedEmail ? { connectedEmail: detectedEmail } : {}),
+      }).catch(() => {});
+    }
+    throw new Error(GOOGLE_SCOPE_MISSING_MESSAGE);
+  }
+
   activeTokenSession = {
     accessToken,
     expiresAt,
@@ -494,6 +535,12 @@ async function googleApiJson<T>(
   if (res.status === 401) {
     markGoogleSessionExpired();
     throw new GoogleAuthExpiredError();
+  }
+
+  if (isInsufficientScopeError(res.status, data)) {
+    activeTokenSession = null;
+    setSessionState('error', { error: GOOGLE_SCOPE_MISSING_MESSAGE });
+    throw new Error(GOOGLE_SCOPE_MISSING_MESSAGE);
   }
 
   return { status: res.status, data: data as T };

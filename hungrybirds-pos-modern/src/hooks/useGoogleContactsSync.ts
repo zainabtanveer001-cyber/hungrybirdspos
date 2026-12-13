@@ -131,7 +131,7 @@ export function useGoogleContactsSync(
 
         const authRes = await connectGoogleContacts({
           clientId: currentCfg.clientId,
-          prompt: currentCfg.connectedEmail ? '' : 'select_account',
+          prompt: currentCfg.connectedEmail ? 'consent' : 'select_account consent',
           loginHint: currentCfg.connectedEmail,
         });
         const reloaded = await getGoogleContactsConfig().catch(() => currentCfg);

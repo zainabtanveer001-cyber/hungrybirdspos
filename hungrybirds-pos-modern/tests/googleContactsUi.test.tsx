@@ -140,5 +140,20 @@ describe('Google Contacts Sync & vCard CRM UI (Slice 57)', () => {
     expect(setupHtml).toContain('All Shop Contacts');
     expect(setupHtml).toContain('Google People API');
     expect(setupHtml).toContain('Authorized JavaScript origins');
+
+    const scopeErrorSync = makeSyncHandle({
+      status: 'error',
+      email: 'hungrybirds319@gmail.com',
+      error:
+        'Contacts permission was not checked on Google sign-in. Click "Grant Contacts Permission", tick "See, edit, download, and permanently delete your contacts" (or Select all), and click Continue.',
+      config: {
+        ...defaultGoogleContactsConfig(),
+        clientId: '12345.apps.googleusercontent.com',
+        connectedEmail: 'hungrybirds319@gmail.com',
+      },
+    });
+    const scopeErrorHtml = renderToStaticMarkup(<GoogleContactsSyncPanel sync={scopeErrorSync} notify={NOOP} />);
+    expect(scopeErrorHtml).toContain('Grant Contacts Permission');
+    expect(scopeErrorHtml).not.toContain('Sync Now');
   });
 });
