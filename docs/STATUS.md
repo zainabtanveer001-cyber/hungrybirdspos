@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 57 (Google Contacts 2-Way Sync & vCard/CSV Import-Export)
+- **Current Phase:** Phase 3 Complete — Slice 58 (Instant Customer Name & Phone Autocomplete in Cart)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-13
 
@@ -189,11 +189,17 @@
   - **Zero-Server Google OAuth & People API v1 Sync (`src/lib/googleContacts.ts`, `src/hooks/useGoogleContactsSync.ts`, `src/lib/sync.ts`, `src/lib/backup.ts`, `vercel.json`, `netlify.toml`):** Added in-memory-only GIS token management (cleared on disconnect/logout), `googleContactsConfig` setting sync (while protecting local `googleContacts.syncState`), `ensureGoogleContactGroup()` (`Hungry Birds Customers` label), incremental `syncToken` 2-way polling every 2 minutes with HTTP `410`/`401` recovery, non-destructive `syncSingleCustomerToGoogle()` auto-push on checkout and CRM edits, and updated production CSP headers for `https://accounts.google.com`.
   - **CRM UI, RBAC & Delivery Auto-Fill (`src/components/GoogleContactsSyncPanel.tsx`, `src/components/CustomersModal.tsx`, `src/components/CustomerPanel.tsx`, `src/App.tsx`):** Added Owner/Manager-only Google Sync card (with 1-click Reconnect CTA, sync scope toggle, and built-in 4-step setup guide), `Import .vcf / CSV`, `Export Phone (.vcf)` for all roles, `Google`/`Phone` badges, and checkout phone/address auto-fill.
   - Added 14 unit & SSR tests across `tests/phoneContacts.test.ts` (5), `tests/googleContacts.test.ts` (6), and `tests/googleContactsUi.test.tsx` (3).
+- **`BUG-023` [S2] — Google Contacts Granular Consent Scope Detection (`5b75483`):**
+  - Added `hasGrantedContactsScope()`, `isInsufficientScopeError()`, and `GOOGLE_SCOPE_MISSING_MESSAGE` (`src/lib/googleContacts.ts`) so tokens missing `https://www.googleapis.com/auth/contacts` or hitting HTTP `403 ACCESS_TOKEN_SCOPE_INSUFFICIENT` are cleared immediately instead of getting stuck with raw errors; updated `connect()` in `src/hooks/useGoogleContactsSync.ts` to request explicit `'consent'` and `GoogleContactsSyncPanel.tsx` to offer a 1-click `Grant Contacts Permission` CTA.
+- **Slice 58 — Instant Customer Name & Phone Autocomplete in Cart (`87c8555`):**
+  - **Autocomplete Search & Selection Helpers (`src/lib/customers.ts`):** Added `searchCustomerSuggestions()` (ranked name-prefix / word-start / phone / address matching for Dine-In, Takeaway, and Delivery), `applyCustomerSuggestion()`, and `isCustomerAlreadySelected()`.
+  - **Live Cart Customer Combobox (`src/components/CustomerPanel.tsx`):** Subscribed to live `db.customers`, upgraded `Customer Name` and `Phone Number` inputs into keyboard-accessible ARIA comboboxes (`↑`/`↓`, `Enter`, `Escape`) showing matching saved & Google-synced customers (with `Google` pill, phone, address, order count, and loyalty points) and filling phone, name, and delivery address in 1 click.
+  - Added 7 unit & SSR regression tests across `tests/customerAutocomplete.test.ts` (4) and `tests/customerAutocompleteUi.test.tsx` (3).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **53 passed (53)** test files, **284 passed (284)** tests (`19.67s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2031 modules transformed.`, built in `13.19s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `159` files).
+- `cd hungrybirds-pos-modern && npm test` → **55 passed (55)** test files, **292 passed (292)** tests (`13.84s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2031 modules transformed.`, built in `2.03s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `161` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -207,7 +213,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 284 Vitest unit & regression tests
+npm test          # Run 292 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
