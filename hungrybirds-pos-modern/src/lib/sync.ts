@@ -43,15 +43,17 @@ const SYNC_VERSIONS_DOC_ID = 'sync_versions_v1';
 const LEADER_KEY = 'hb.syncLeader';
 const LEADER_TTL_MS = 25_000;
 
-const ACTIVE_POLL_MS = 15_000;
-const IDLE_POLL_MS = 60_000;
-const IDLE_AFTER_MS = 3 * 60_000;
-const ONLINE_ORDERS_MIN_INTERVAL_MS = 25_000;
+const ACTIVE_POLL_MS = 20_000;
+const IDLE_POLL_MS = 120_000;
+const IDLE_AFTER_MS = 2 * 60_000;
+const ONLINE_ORDERS_MIN_INTERVAL_MS = 30_000;
+const IDLE_ONLINE_ORDERS_MIN_INTERVAL_MS = 120_000;
 const WAKE_MIN_INTERVAL_MS = 10_000;
-const MANIFEST_DEBOUNCE_MS = 600;
+const MANIFEST_DEBOUNCE_MS = 2_000;
 const INCREMENTAL_OVERLAP_MS = 10 * 60_000;
 const PULL_CONCURRENCY = 3;
 const OUTBOX_CONCURRENCY = 2;
+const MAX_ACTIVE_PUSHES = 3;
 const MAX_LOCAL_VOIDS = 30;
 const MAX_SYNCED_IMAGE_BYTES = 700 * 1024;
 
@@ -992,17 +994,69 @@ function maxIsoStamp(docs: any[], fieldPath: string, current?: string): string {
   return best || current || new Date().toISOString();
 }
 
-/** Pulls & merges cloud CRM profiles non-destructively; uploads any local-only customers. Never deletes. */
-async function pullCustomers(snap: Snapshot): Promise<'changed' | 'unchanged' | 'error'> {
+/** Pulls & merges cloud CRM profiles incrementally via `updatedAt` after initial load. Never deletes. */
+async function pullCustomers(
+  snap: Snapshot,
+  watermarks: Watermarks,
+): Promise<{ outcome: 'changed' | 'unchanged' | 'error'; watermarkUpdated: boolean }> {
   if (typeof db.customers?.toArray !== 'function') {
     snap.customers = snap.customers ?? {};
-    return 'unchanged';
+    return { outcome: 'unchanged', watermarkUpdated: false };
   }
   const pullStartEpoch = pushEpoch;
   const preInFlight = inFlightKeys('customers');
   const preSnap = snap.customers;
+  const preWatermark = watermarks.customers;
+
+  if (preWatermark && preSnap !== undefined) {
+    const sinceIso = computeWatermarkQueryFloor(preWatermark, INCREMENTAL_OVERLAP_MS);
+    const docs = await runStructuredQuery(buildIncrementalQuery('customers', 'updatedAt', sinceIso));
+    if (docs === null) return { outcome: 'error', watermarkUpdated: false };
+
+    const box = await getOutbox();
+    const touched = new Set([
+      ...preInFlight,
+      ...inFlightKeys('customers'),
+      ...touchedSince('customers', pullStartEpoch),
+    ]);
+    const protectedIds = new Set([
+      ...(box.upserts.customers ?? []),
+      ...(box.deletes.customers ?? []),
+      ...touched,
+    ]);
+
+    const remote: Record<string, string> = {};
+    for (const doc of docs) {
+      remote[documentId(doc.name)] = doc.updateTime ?? '';
+    }
+
+    const changed = Object.keys(remote).filter(
+      (id) => remote[id] !== preSnap[id] && !protectedIds.has(id),
+    );
+    const byId = new Map(docs.map((d) => [documentId(d.name), d]));
+    for (const id of changed) {
+      const doc = byId.get(id);
+      if (doc?.fields) await applyCustomerDoc(doc, remote[id]);
+    }
+
+    const nextWatermark = maxIsoStamp(docs, 'updatedAt', preWatermark);
+    const watermarkUpdated = nextWatermark !== preWatermark;
+    if (watermarkUpdated) watermarks.customers = nextWatermark;
+
+    if (!changed.length) {
+      return { outcome: 'unchanged', watermarkUpdated };
+    }
+
+    const nextSnap: Record<string, string> = { ...preSnap };
+    for (const [id, time] of Object.entries(remote)) {
+      if (!protectedIds.has(id)) nextSnap[id] = time;
+    }
+    snap.customers = nextSnap;
+    return { outcome: 'changed', watermarkUpdated };
+  }
+
   const meta = await metadata('customers');
-  if (!meta) return 'error';
+  if (!meta) return { outcome: 'error', watermarkUpdated: false };
 
   const { times: remote, docs } = meta;
   const seenMap = preSnap ?? {};
@@ -1021,7 +1075,7 @@ async function pullCustomers(snap: Snapshot): Promise<'changed' | 'unchanged' | 
   const byId = new Map(docs.map((d) => [documentId(d.name), d]));
   for (const id of changed) {
     const doc = byId.get(id) ?? (await fetchDoc('customers', id));
-    if (isRateLimited()) return 'error';
+    if (isRateLimited()) return { outcome: 'error', watermarkUpdated: false };
     if (doc?.fields) await applyCustomerDoc(doc, remote[id]);
   }
 
@@ -1035,8 +1089,14 @@ async function pullCustomers(snap: Snapshot): Promise<'changed' | 'unchanged' | 
   }
 
   snap.customers = mergePulledSnapshot(remote, snap.customers, protectedIds);
+  const nextWatermark = maxIsoStamp(docs, 'updatedAt', preWatermark);
+  const watermarkUpdated = nextWatermark !== preWatermark;
+  watermarks.customers = nextWatermark;
   const snapshotInitialized = preSnap === undefined;
-  return changed.length > 0 || localOnlyIds.length > 0 || snapshotInitialized ? 'changed' : 'unchanged';
+  return {
+    outcome: changed.length > 0 || localOnlyIds.length > 0 || snapshotInitialized ? 'changed' : 'unchanged',
+    watermarkUpdated,
+  };
 }
 
 async function pullOnlineOrders(snap: Snapshot): Promise<'changed' | 'unchanged' | 'error'> {
@@ -1434,7 +1494,11 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
       collectionsToPull = [...new Set(opts.collections)];
     } else if (opts.mode === 'poll') {
       const pullSet = new Set(diffRemoteVersions(manifest.collections, seenVersions, deviceId, ALL_COLLECTIONS));
-      if (opts.manual || Date.now() - lastOnlineOrdersPullAt >= ONLINE_ORDERS_MIN_INTERVAL_MS) {
+      const onlineMinInterval =
+        Date.now() - lastActivityAt >= IDLE_AFTER_MS
+          ? IDLE_ONLINE_ORDERS_MIN_INTERVAL_MS
+          : ONLINE_ORDERS_MIN_INTERVAL_MS;
+      if (opts.manual || Date.now() - lastOnlineOrdersPullAt >= onlineMinInterval) {
         pullSet.add('onlineOrders');
       }
       collectionsToPull = [...pullSet];
@@ -1451,7 +1515,9 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
           outcome = await pullOnlineOrders(snap);
           if (outcome !== 'error') lastOnlineOrdersPullAt = Date.now();
         } else if (collection === 'customers') {
-          outcome = await pullCustomers(snap);
+          const res = await pullCustomers(snap, watermarks);
+          outcome = res.outcome;
+          if (res.watermarkUpdated) watermarksChanged = true;
         } else if (collection === 'sales') {
           const res = await pullIncrementalCollection('sales', 'updatedAt', snap, watermarks);
           outcome = res.outcome;
@@ -1828,11 +1894,28 @@ function recordPushTouch(key: string): void {
   }
 }
 
-/** Serialises pushes per document so a burst of edits cannot land out of order. */
+let activePushSlots = 0;
+const pushSlotWaiters: Array<() => void> = [];
+
+async function withPushSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activePushSlots >= MAX_ACTIVE_PUSHES) {
+    await new Promise<void>((resolve) => pushSlotWaiters.push(resolve));
+  }
+  activePushSlots += 1;
+  try {
+    return await task();
+  } finally {
+    activePushSlots -= 1;
+    const nextWaiter = pushSlotWaiters.shift();
+    if (nextWaiter) nextWaiter();
+  }
+}
+
+/** Serialises pushes per document and caps global concurrent Firestore writes to avoid 429 bursts. */
 function enqueue(key: string, task: () => Promise<void>): Promise<void> {
   recordPushTouch(key);
   const previous = pushes.get(key) ?? Promise.resolve();
-  const next = previous.then(task).catch(() => undefined);
+  const next = previous.then(() => withPushSlot(task)).catch(() => undefined);
   pushes.set(key, next);
   void next.finally(() => {
     recordPushTouch(key);
@@ -2061,6 +2144,7 @@ export function pushCustomer(phoneId: string): Promise<void> {
       ...row,
       id: cleanId,
       phone: normalizePhone(row.phone || cleanId) || cleanId,
+      updatedAt: row.updatedAt || new Date().toISOString(),
     };
     const sig = JSON.stringify(payload);
     const box = await getOutbox();
@@ -2189,6 +2273,7 @@ export async function syncFullHistory(): Promise<{
       await runWithConcurrency(localOnlyIds, PULL_CONCURRENCY, (id) => pushCustomer(id));
     }
     snap.customers = mergePulledSnapshot(customersMeta.times, snap.customers, protectedCustomers);
+    watermarks.customers = maxIsoStamp(customersMeta.docs, 'updatedAt', watermarks.customers);
   }
 
   await reconcileCustomersFromSales().catch(() => 0);

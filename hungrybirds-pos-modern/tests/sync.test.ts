@@ -1292,4 +1292,104 @@ describe('Firestore 429 quota protection & incremental/manifest sync efficiency'
     // Also backfilled customer via normalizePhone('+92 309 2612601') -> '923092612601'
     expect(activeStore.customers.has('923092612601')).toBe(true);
   });
+
+  it('pulls updated customers incrementally via updatedAt watermark without rescanning the full customers collection', async () => {
+    const cloud = createMockCloud();
+    vi.stubGlobal('fetch', cloud.fetchMock);
+
+    const deviceA = createDeviceStore();
+    deviceA.customers.set('03001112221', {
+      id: '03001112221',
+      phone: '03001112221',
+      name: 'First Customer',
+      totalOrders: 1,
+      totalSpent: 500,
+      loyaltyPoints: 5,
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    });
+    activeStore = deviceA;
+    const syncA = await loadSyncWithToken();
+    await syncA.pushCustomer('03001112221');
+    await syncA.flushVersionManifest();
+
+    const deviceB = createDeviceStore();
+    activeStore = deviceB;
+    vi.resetModules();
+    const syncB = await loadSyncWithToken();
+    await syncB.syncNow({ mode: 'full' });
+    expect(deviceB.customers.has('03001112221')).toBe(true);
+
+    // Device A saves a second customer and bumps the manifest
+    activeStore = deviceA;
+    vi.resetModules();
+    const syncA2 = await loadSyncWithToken();
+    deviceA.customers.set('03001112222', {
+      id: '03001112222',
+      phone: '03001112222',
+      name: 'Second Customer',
+      totalOrders: 1,
+      totalSpent: 750,
+      loyaltyPoints: 7,
+      createdAt: '2026-12-02T10:00:00.000Z',
+      updatedAt: '2026-12-02T10:00:00.000Z',
+    });
+    await syncA2.pushCustomer('03001112222');
+    await syncA2.flushVersionManifest();
+
+    // Device B polls incrementally via updatedAt :runQuery without doing a full GET /customers scan
+    activeStore = deviceB;
+    vi.resetModules();
+    const syncB2 = await loadSyncWithToken();
+    cloud.clearRequests();
+    await syncB2.syncNow({ mode: 'poll' });
+
+    expect(deviceB.customers.get('03001112222')?.name).toBe('Second Customer');
+    expect(cloud.requests.some((r) => r.method === 'POST' && r.path === ':runQuery')).toBe(true);
+    expect(cloud.requests.some((r) => r.method === 'GET' && r.path === '/customers')).toBe(false);
+  });
+
+  it('caps concurrent bulk pushCustomer writes to <= 3 in flight', async () => {
+    const cloud = createMockCloud();
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const delayedFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const urlStr = String(input);
+      if (method === 'PATCH' && urlStr.includes('/customers/')) {
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        inFlight -= 1;
+      }
+      return cloud.fetchMock(input, init);
+    });
+    vi.stubGlobal('fetch', delayedFetch);
+
+    activeStore = createDeviceStore();
+    for (let i = 0; i < 10; i++) {
+      const phone = `0300555000${i}`;
+      activeStore.customers.set(phone, {
+        id: phone,
+        phone,
+        name: `Bulk ${i}`,
+        totalOrders: 0,
+        totalSpent: 0,
+        loyaltyPoints: 0,
+        createdAt: '2026-12-13T10:00:00.000Z',
+        updatedAt: '2026-12-13T10:00:00.000Z',
+      });
+    }
+
+    const sync = await loadSyncWithToken();
+    await Promise.all(
+      [...activeStore.customers.keys()].map((phone) => sync.pushCustomer(phone)),
+    );
+    await sync.flushVersionManifest();
+
+    expect(cloud.collections.customers.size).toBe(10);
+    expect(maxInFlight).toBeGreaterThanOrEqual(1);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+  });
 });

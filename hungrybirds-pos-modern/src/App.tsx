@@ -1251,8 +1251,16 @@ function SyncBadge() {
   return (
     <button
       type="button"
-      onClick={() => void syncNow({ mode: 'full', manual: true })}
-      title={error ? `Sync error: ${status.error}` : status.lastSync ? `Last synced ${new Date(status.lastSync).toLocaleTimeString()}` : 'Syncing'}
+      onClick={() => void syncNow({ mode: 'poll', manual: true })}
+      title={
+        error
+          ? status.rateLimited
+            ? `${status.error ?? 'Firestore daily free quota reached'} (Auto-resumes after daily reset)`
+            : `Sync error: ${status.error}`
+          : status.lastSync
+            ? `Last synced ${new Date(status.lastSync).toLocaleTimeString()}`
+            : 'Syncing'
+      }
       className={`flex items-center gap-1.5 text-xs font-semibold px-2.5 sm:px-3 h-9 rounded-[8px] border shrink-0 transition ${
         error ? 'text-red-700 bg-red-50 border-red-300 hover:bg-red-100' : 'text-emerald-800 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
       }`}
