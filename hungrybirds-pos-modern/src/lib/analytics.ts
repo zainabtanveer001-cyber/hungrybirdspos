@@ -3,11 +3,20 @@ import { computeSaleLiveCost, getClosedShiftReports, getShiftStart } from './shi
 import { isApproved } from './suppliers';
 import {
   computeCategoryBreakdown,
+  computeCategoryItemBreakdown,
   computeSaleCategoryShares,
   computeSaleLineNetMultiplier,
+  filterAndSortCategoryItems,
+  formatItemSoldMetric,
   resolveLineCategory,
 } from './categoryAnalytics';
-import type { CategorySalesRow, SaleCategoryShare } from './categoryAnalytics';
+import type {
+  CategoryItemSalesGroup,
+  CategorySalesRow,
+  ItemSalesRow,
+  ItemSalesSortMode,
+  SaleCategoryShare,
+} from './categoryAnalytics';
 import { isActiveSale } from './orderSearch';
 import { summarizeSalesPriceOverrides } from './priceOverride';
 import type { PriceOverrideSummary } from './priceOverride';
@@ -19,8 +28,15 @@ import {
 import type { AnalyticsTimeFilter, ResolvedTimeWindow } from './analyticsFilter';
 import type { Category, Customer, Expense, InventoryItem, MenuItem, Recipe, Sale } from './db/types';
 
-export type { CategorySalesRow, SaleCategoryShare };
-export { computeCategoryBreakdown, computeSaleCategoryShares, resolveLineCategory };
+export type { CategoryItemSalesGroup, CategorySalesRow, ItemSalesRow, ItemSalesSortMode, SaleCategoryShare };
+export {
+  computeCategoryBreakdown,
+  computeCategoryItemBreakdown,
+  computeSaleCategoryShares,
+  filterAndSortCategoryItems,
+  formatItemSoldMetric,
+  resolveLineCategory,
+};
 
 export type Period = 'day' | 'week' | 'month';
 
@@ -163,6 +179,9 @@ export interface AnalyticsReport {
   topItems: Ranking[];
   topCustomers: Ranking[];
   categoryBreakdown: CategorySalesRow[];
+  categoryItemGroups: CategoryItemSalesGroup[];
+  totalItemCost: number;
+  totalItemProfit: number;
 }
 
 export interface FilteredAnalyticsReport extends AnalyticsReport {
@@ -183,6 +202,8 @@ function buildAnalyticsCore({
   customers,
   menu,
   categories,
+  recipes = [],
+  inventory = [],
   categoryId,
 }: {
   inPeriod: Sale[];
@@ -191,6 +212,8 @@ function buildAnalyticsCore({
   customers: Customer[];
   menu: MenuItem[];
   categories: Category[];
+  recipes?: Recipe[];
+  inventory?: InventoryItem[];
   categoryId?: string;
 }): AnalyticsReport & { totalSales: number; totalDiscounts: number; avgOrderValue: number } {
   const items = new Map<string, Ranking>();
@@ -199,6 +222,16 @@ function buildAnalyticsCore({
   const menuById = new Map(menu.map((m) => [m.id, m]));
   const categoryNameById = new Map(categories.map((c) => [c.id, c.name]));
   const categoryBreakdown = computeCategoryBreakdown(inPeriod, menu, categories);
+  const categoryItemGroups = computeCategoryItemBreakdown({
+    sales: inPeriod,
+    menu,
+    categories,
+    recipes,
+    inventory,
+    categoryId,
+  });
+  const totalItemCost = Math.round(categoryItemGroups.reduce((sum, g) => sum + g.totalCost, 0) * 100) / 100;
+  const totalItemProfit = Math.round(categoryItemGroups.reduce((sum, g) => sum + g.grossProfit, 0) * 100) / 100;
 
   let matchedOrders = 0;
   let totalSales = 0;
@@ -262,6 +295,9 @@ function buildAnalyticsCore({
     topItems: [...items.values()].sort((a, b) => b.metric - a.metric || b.detail - a.detail).slice(0, 5),
     topCustomers: [...people.values()].sort((a, b) => b.metric - a.metric || b.detail - a.detail).slice(0, 5),
     categoryBreakdown,
+    categoryItemGroups,
+    totalItemCost,
+    totalItemProfit,
     totalSales: Math.round(totalSales * 100) / 100,
     totalDiscounts: Math.round(totalDiscounts * 100) / 100,
     avgOrderValue: matchedOrders > 0 ? Math.round((totalSales / matchedOrders) * 100) / 100 : 0,
@@ -269,11 +305,13 @@ function buildAnalyticsCore({
 }
 
 export async function getAnalytics(period: Period, categoryId?: string): Promise<AnalyticsReport> {
-  const [sales, customers, menu, categories] = await Promise.all([
+  const [sales, customers, menu, categories, recipes, inventory] = await Promise.all([
     db.sales.toArray(),
     db.customers.toArray(),
     db.menu.toArray(),
     Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
+    Promise.resolve().then(() => db.recipes.toArray()).catch(() => []),
+    Promise.resolve().then(() => db.inventory.toArray()).catch(() => []),
   ]);
   const { buckets, caption } = getBuckets(period);
   const from = buckets[0].start;
@@ -291,6 +329,8 @@ export async function getAnalytics(period: Period, categoryId?: string): Promise
     customers,
     menu,
     categories,
+    recipes,
+    inventory,
     categoryId,
   });
   return {
@@ -300,6 +340,9 @@ export async function getAnalytics(period: Period, categoryId?: string): Promise
     topItems: core.topItems,
     topCustomers: core.topCustomers,
     categoryBreakdown: core.categoryBreakdown,
+    categoryItemGroups: core.categoryItemGroups,
+    totalItemCost: core.totalItemCost,
+    totalItemProfit: core.totalItemProfit,
   };
 }
 
@@ -309,11 +352,13 @@ export async function getAnalyticsForFilter(
   categoryId?: string,
   now?: Date,
 ): Promise<FilteredAnalyticsReport> {
-  const [sales, customers, menu, categories, currentShiftStart, closedShifts] = await Promise.all([
+  const [sales, customers, menu, categories, recipes, inventory, currentShiftStart, closedShifts] = await Promise.all([
     db.sales.toArray(),
     db.customers.toArray(),
     db.menu.toArray(),
     Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
+    Promise.resolve().then(() => db.recipes.toArray()).catch(() => []),
+    Promise.resolve().then(() => db.inventory.toArray()).catch(() => []),
     getShiftStart(),
     getClosedShiftReports(),
   ]);
@@ -329,6 +374,8 @@ export async function getAnalyticsForFilter(
     customers,
     menu,
     categories,
+    recipes,
+    inventory,
     categoryId,
   });
 

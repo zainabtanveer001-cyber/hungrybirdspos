@@ -10,14 +10,17 @@ import { getClosedShiftReports, getShiftStart } from '../lib/shift';
 import { datedFilename, downloadCsv } from '../lib/export';
 import { formatAmount } from '../lib/format';
 import { AnalyticsFilterBar } from './AnalyticsFilterBar';
+import { CategoryItemSalesSection } from './CategoryItemSalesSection';
 import { Modal } from './Modal';
 
 export function SalesAnalyticsModal({
   onClose,
   initialFilter,
+  notify,
 }: {
   onClose: () => void;
   initialFilter?: AnalyticsTimeFilter;
+  notify?: (message: string) => void;
 }) {
   const [filter, setFilter] = useState<AnalyticsTimeFilter>(
     () => initialFilter ?? defaultAnalyticsFilter(),
@@ -246,22 +249,21 @@ export function SalesAnalyticsModal({
           )}
         </section>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <Rankings
-            title={activeCategoryName ? `Top items · ${activeCategoryName}` : 'Top items'}
-            rows={report?.topItems ?? []}
-            empty="No item sales in this period"
-            metric={(row) => `${row.metric} sold`}
-            detail={(row) => formatAmount(row.detail)}
-          />
-          <Rankings
-            title={activeCategoryName ? `Top customers · ${activeCategoryName}` : 'Top customers'}
-            rows={report?.topCustomers ?? []}
-            empty="No identified customer orders in this period"
-            metric={(row) => `${row.metric} ${row.metric === 1 ? 'order' : 'orders'}`}
-            detail={(row) => formatAmount(row.detail)}
-          />
-        </div>
+        <CategoryItemSalesSection
+          groups={report?.categoryItemGroups ?? []}
+          windowLabel={report?.windowLabel ?? filter.mode}
+          windowDetail={report?.windowDetail}
+          activeCategoryName={activeCategoryName || undefined}
+          notify={notify}
+        />
+
+        <Rankings
+          title={activeCategoryName ? `Top customers · ${activeCategoryName}` : 'Top customers'}
+          rows={report?.topCustomers ?? []}
+          empty="No identified customer orders in this period"
+          metric={(row) => `${row.metric} ${row.metric === 1 ? 'order' : 'orders'}`}
+          detail={(row) => formatAmount(row.detail)}
+        />
       </div>
     </Modal>
   );

@@ -1117,7 +1117,7 @@ function App() {
         />
       )}
 
-      {analyticsOpen && <SalesAnalyticsModal onClose={() => setAnalyticsOpen(false)} />}
+      {analyticsOpen && <SalesAnalyticsModal onClose={() => setAnalyticsOpen(false)} notify={notify} />}
 
       {pnlOpen && <ProfitLossModal onClose={() => setPnlOpen(false)} />}
 
