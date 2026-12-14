@@ -195,10 +195,14 @@
   - **Autocomplete Search & Selection Helpers (`src/lib/customers.ts`):** Added `searchCustomerSuggestions()` (ranked name-prefix / word-start / phone / address matching for Dine-In, Takeaway, and Delivery), `applyCustomerSuggestion()`, and `isCustomerAlreadySelected()`.
   - **Live Cart Customer Combobox (`src/components/CustomerPanel.tsx`):** Subscribed to live `db.customers`, upgraded `Customer Name` and `Phone Number` inputs into keyboard-accessible ARIA comboboxes (`↑`/`↓`, `Enter`, `Escape`) showing matching saved & Google-synced customers (with `Google` pill, phone, address, order count, and loyalty points) and filling phone, name, and delivery address in 1 click.
   - Added 7 unit & SSR regression tests across `tests/customerAutocomplete.test.ts` (4) and `tests/customerAutocompleteUi.test.tsx` (3).
+- **`BUG-024` [S1] — Firestore 429 Quota Protection (`f19afa8`):**
+  - **Incremental `customers` Sync (`src/lib/sync.ts`):** Upgraded `pullCustomers()` to use an `updatedAt` incremental `:runQuery` watermark (`INCREMENTAL_OVERLAP_MS`) after initial device sync instead of rescanning the entire `customers` collection on every change; ensured `pushCustomer()` stamps `updatedAt` and `syncFullHistory()` updates `watermarks.customers`.
+  - **Global Push Concurrency Cap & Smarter Polling (`src/lib/sync.ts`, `src/App.tsx`):** Added `withPushSlot()` capping concurrent Firestore writes globally at `MAX_ACTIVE_PUSHES = 3`, slowed background cadence (`ACTIVE_POLL_MS = 20s`, `IDLE_POLL_MS = 120s`, `ONLINE_ORDERS_MIN_INTERVAL_MS = 30s` active / `120s` idle, `MANIFEST_DEBOUNCE_MS = 2s`), and switched `<SyncBadge />` click to `syncNow({ mode: 'poll', manual: true })` so manual refresh uses the 1-read manifest.
+  - Added 2 regression tests in `tests/sync.test.ts` (incremental `customers` watermark + global push semaphore `<= 3`).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **55 passed (55)** test files, **292 passed (292)** tests (`13.84s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2031 modules transformed.`, built in `2.03s`).
+- `cd hungrybirds-pos-modern && npm test` → **55 passed (55)** test files, **294 passed (294)** tests (`25.30s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2031 modules transformed.`, built in `15.18s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `161` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
@@ -213,7 +217,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 292 Vitest unit & regression tests
+npm test          # Run 294 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173

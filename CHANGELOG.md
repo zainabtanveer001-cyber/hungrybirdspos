@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-14] Firestore Quota Protection & Incremental Customers Sync (BUG-024)
+- **Incremental `customers` Watermark & Bounded Bulk Writes (`src/lib/sync.ts`, `src/App.tsx`, `tests/sync.test.ts`):** Upgraded `pullCustomers()` to query only modified customers via `updatedAt` `:runQuery` after initial setup (preventing full 216+/1,000+ customer reads on every checkout), added `withPushSlot()` capping global concurrent Firestore writes at `3`, slowed idle polling (`120s`), and changed `<SyncBadge />` click to manifest-based `mode: 'poll'`.
+
 ## [2026-12-13] Instant Customer Name & Phone Autocomplete in Cart + Google Scope Fix (Slice 58 / BUG-023)
 - **Customer Autocomplete in Cart (`src/lib/customers.ts`, `src/components/CustomerPanel.tsx`, `tests/customerAutocomplete.test.ts`, `tests/customerAutocompleteUi.test.tsx`):** Added `searchCustomerSuggestions()`, `applyCustomerSuggestion()`, and `isCustomerAlreadySelected()` plus live accessible `role="combobox"`/`role="listbox"` suggestions on `Customer Name` and `Phone Number` (with `↑`/`↓`/`Enter`/`Esc` keyboard navigation) so typing any saved or Google-synced customer name or phone fills their phone number, name, delivery address, and loyalty points in 1 tap.
 - **`BUG-023` Google Contacts Consent Recovery (`src/lib/googleContacts.ts`, `src/hooks/useGoogleContactsSync.ts`, `src/components/GoogleContactsSyncPanel.tsx`, `tests/googleContacts.test.ts`, `tests/googleContactsUi.test.tsx`):** Added `hasGrantedContactsScope()` and `isInsufficientScopeError()` to detect unticked Google Contacts checkboxes cleanly, clear incomplete tokens, force `prompt: 'consent'` on manual connect, and display a `Grant Contacts Permission` CTA.
