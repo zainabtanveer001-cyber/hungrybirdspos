@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-15] Category-Wise Dish Sales, Recipe Cost & Gross Profit Breakdown (Slice 59)
+- **Complete Item Breakdown Engine (`src/lib/categoryAnalytics.ts`, `src/lib/analytics.ts`, `tests/itemSalesAnalytics.test.ts`):** Replaced the Top-5 cap with complete category-grouped dish accounting (`computeCategoryItemBreakdown()`, `filterAndSortCategoryItems()`), combining modified dishes by base `menuItemId`, keeping variants/sizes separate, displaying weighted items in `kg`, calculating live recipe + modifier + deal component cost, unit/kg cost, and gross profit (`No recipe` when missing), and supporting `Show 0-sale items`.
+- **Analytics UI, Search, Sort, CSV & Print (`src/components/CategoryItemSalesSection.tsx`, `src/lib/itemSalesReport.ts`, `src/components/SalesAnalyticsModal.tsx`, `src/App.tsx`, `tests/itemSalesAnalyticsUi.test.tsx`):** Added collapsible category tables inside Sales Analytics with live dish search, `Qty Sold` / `Revenue` / `Profit` / `A–Z` sort pills, `Show 0-sale items` toggle, `All Items CSV`, and XSS-escaped printable HTML reports.
+
 ## [2026-12-14] Firestore Quota Protection & Incremental Customers Sync (BUG-024)
 - **Incremental `customers` Watermark & Bounded Bulk Writes (`src/lib/sync.ts`, `src/App.tsx`, `tests/sync.test.ts`):** Upgraded `pullCustomers()` to query only modified customers via `updatedAt` `:runQuery` after initial setup (preventing full 216+/1,000+ customer reads on every checkout), added `withPushSlot()` capping global concurrent Firestore writes at `3`, slowed idle polling (`120s`), and changed `<SyncBadge />` click to manifest-based `mode: 'poll'`.
 

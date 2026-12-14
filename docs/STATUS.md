@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 58 (Instant Customer Name & Phone Autocomplete in Cart)
+- **Current Phase:** Phase 3 Complete — Slice 59 (Category-Wise Dish Sales, Recipe Cost & Gross Profit Breakdown)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-13
+- **Last Updated:** 2026-12-15
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -199,11 +199,15 @@
   - **Incremental `customers` Sync (`src/lib/sync.ts`):** Upgraded `pullCustomers()` to use an `updatedAt` incremental `:runQuery` watermark (`INCREMENTAL_OVERLAP_MS`) after initial device sync instead of rescanning the entire `customers` collection on every change; ensured `pushCustomer()` stamps `updatedAt` and `syncFullHistory()` updates `watermarks.customers`.
   - **Global Push Concurrency Cap & Smarter Polling (`src/lib/sync.ts`, `src/App.tsx`):** Added `withPushSlot()` capping concurrent Firestore writes globally at `MAX_ACTIVE_PUSHES = 3`, slowed background cadence (`ACTIVE_POLL_MS = 20s`, `IDLE_POLL_MS = 120s`, `ONLINE_ORDERS_MIN_INTERVAL_MS = 30s` active / `120s` idle, `MANIFEST_DEBOUNCE_MS = 2s`), and switched `<SyncBadge />` click to `syncNow({ mode: 'poll', manual: true })` so manual refresh uses the 1-read manifest.
   - Added 2 regression tests in `tests/sync.test.ts` (incremental `customers` watermark + global push semaphore `<= 3`).
+- **Slice 59 — Complete Category-Wise Dish Sales, Recipe Cost & Gross Profit Breakdown (`594c750`):**
+  - **Category-Grouped Item Sales & Cost Engine (`src/lib/categoryAnalytics.ts`, `src/lib/analytics.ts`):** Added `computeCategoryItemBreakdown()`, `filterAndSortCategoryItems()`, and `formatItemSoldMetric()`, extending `AnalyticsReport` with `categoryItemGroups`, `totalItemCost`, and `totalItemProfit`. Combines dish extras/modifiers cleanly by base `menuItemId`, keeps sizes/variants separate, formats weighted dishes in `kg`, keeps Deals under `Deals` using component recipes without double-counting, excludes refunded quantities, applies proportional discounts, calculates live recipe/modifier COGS + per-unit/kg cost + gross profit (`No recipe` fallback when unconfigured), and preloads active POS `0-sale` menu items with live unit costs.
+  - **Interactive Section, Search, Sort, CSV & Print (`src/components/CategoryItemSalesSection.tsx`, `src/lib/itemSalesReport.ts`, `src/components/SalesAnalyticsModal.tsx`, `src/App.tsx`):** Replaced the 5-item cap in Sales Analytics with full-width collapsible category tables featuring dish search, `Qty Sold` / `Revenue` / `Profit` / `A–Z` sorting, `Show 0-sale items` toggle, `Collapse/Expand all`, `All Items CSV` export, and XSS-safe `Print Report`.
+  - Added 5 unit & SSR tests across `tests/itemSalesAnalytics.test.ts` (2) and `tests/itemSalesAnalyticsUi.test.tsx` (3).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **55 passed (55)** test files, **294 passed (294)** tests (`25.30s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2031 modules transformed.`, built in `15.18s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `161` files).
+- `cd hungrybirds-pos-modern && npm test` → **57 passed (57)** test files, **299 passed (299)** tests (`15.60s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2033 modules transformed.`, built in `20.05s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `165` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -217,7 +221,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 294 Vitest unit & regression tests
+npm test          # Run 299 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173
