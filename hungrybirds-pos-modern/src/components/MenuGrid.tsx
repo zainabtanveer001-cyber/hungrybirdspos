@@ -221,11 +221,11 @@ export function MenuGrid({
         </HorizontalDragScroll>
       </div>
 
-      <div className="bg-white p-4 rounded-2xl border border-[#e0edff]">
+      <div className="space-y-4">
         {showQuickStar && (
           <div
             role="status"
-            className="mb-3 rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950"
+            className="rounded-2xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950"
           >
             <span className="font-medium">
               <strong className="font-bold">Editing POS Favorites:</strong> Tap any card to pin or unpin it (POS-only, hidden from website).
@@ -250,7 +250,7 @@ export function MenuGrid({
         )}
 
         {displayedGroups.length === 0 ? (
-          <div className="text-center py-6 space-y-2.5">
+          <div className="bg-white p-4 rounded-2xl border border-[#e0edff] text-center py-6 space-y-2.5">
             <p className="text-[#616f75] text-sm">
               {search.trim()
                 ? `No items match "${search.trim()}".`
@@ -290,13 +290,27 @@ export function MenuGrid({
         ) : (
           <div className="space-y-5">
             {displayedGroups.map((group) => (
-              <section key={group.category.id}>
-                <h4 className="font-display text-base font-medium text-[#273238] mb-2.5 flex items-center gap-2">
-                  <span>{group.category.name}</span>
-                  <span className="text-xs font-medium text-[#2941e0] bg-[#eff6ff] px-2.5 py-0.5 rounded-[88px] tabular-nums">
-                    {group.entries.length}
-                  </span>
-                </h4>
+              <section
+                key={group.category.id}
+                aria-label={group.category.name}
+                className="bg-white p-4 sm:p-5 rounded-2xl border border-[#d6e4ff] shadow-sm"
+              >
+                <div className="mb-4 flex items-center gap-3" data-testid="category-section-divider">
+                  <span
+                    aria-hidden
+                    className="h-px flex-1 bg-gradient-to-r from-transparent via-[#c7d9ff] to-[#93b4ff]"
+                  />
+                  <h4 className="inline-flex items-center justify-center gap-2 px-4 py-1.5 rounded-full bg-[#eff6ff] border border-[#c7d9ff] font-display text-base sm:text-lg font-bold text-[#0f172a] tracking-tight shrink-0 max-w-full">
+                    <span className="truncate">{group.category.name}</span>
+                    <span className="text-xs font-bold text-white bg-[#2941e0] px-2 py-0.5 rounded-full tabular-nums shrink-0">
+                      {group.entries.length}
+                    </span>
+                  </h4>
+                  <span
+                    aria-hidden
+                    className="h-px flex-1 bg-gradient-to-l from-transparent via-[#c7d9ff] to-[#93b4ff]"
+                  />
+                </div>
                 <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
                   {group.entries.map((entry) => {
                     const favKey = cardFavoriteKey(entry);
