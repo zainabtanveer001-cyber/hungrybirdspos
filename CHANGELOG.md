@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-16] Separated Menu Category Cards, Centered Headings & Break Lines (Slice 60)
+- **POS Menu Grid Category Separation (`src/components/MenuGrid.tsx`, `tests/menuGridCategoriesUi.test.tsx`):** Converted every menu category group across `All Items`, `★ Favorites`, single-category tabs, and search views into its own separated elevated card with a bold centered title-case heading pill and horizontal side break lines.
+
 ## [2026-12-15] Category-Wise Dish Sales, Recipe Cost & Gross Profit Breakdown (Slice 59)
 - **Complete Item Breakdown Engine (`src/lib/categoryAnalytics.ts`, `src/lib/analytics.ts`, `tests/itemSalesAnalytics.test.ts`):** Replaced the Top-5 cap with complete category-grouped dish accounting (`computeCategoryItemBreakdown()`, `filterAndSortCategoryItems()`), combining modified dishes by base `menuItemId`, keeping variants/sizes separate, displaying weighted items in `kg`, calculating live recipe + modifier + deal component cost, unit/kg cost, and gross profit (`No recipe` when missing), and supporting `Show 0-sale items`.
 - **Analytics UI, Search, Sort, CSV & Print (`src/components/CategoryItemSalesSection.tsx`, `src/lib/itemSalesReport.ts`, `src/components/SalesAnalyticsModal.tsx`, `src/App.tsx`, `tests/itemSalesAnalyticsUi.test.tsx`):** Added collapsible category tables inside Sales Analytics with live dish search, `Qty Sold` / `Revenue` / `Profit` / `A–Z` sort pills, `Show 0-sale items` toggle, `All Items CSV`, and XSS-escaped printable HTML reports.
