@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { decodeValue, encodeFields, mergeClosedShiftReports } from '../src/lib/syncMap';
+import { decodeFields, decodeValue, encodeFields, mergeClosedShiftReports } from '../src/lib/syncMap';
 
 interface DeviceStore {
   categories: Map<string, any>;
@@ -748,5 +748,349 @@ describe('BUG-025 cross-device & cross-account shift summary and closing sync', 
     for (const newId of ids) {
       expect(cloud.collections.auditLogs.has(String(newId))).toBe(true);
     }
+  });
+
+  it('BUG-027: self-heals stranded pre-outbox shift closes from laptop despite matching snapshot timestamps and syncs exact 0 state + archived orders to mobile', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-18T00:00:00.000Z'));
+
+    const cloud = createMockCloud();
+    vi.stubGlobal('fetch', cloud.fetchMock);
+
+    const dec15Shift = {
+      id: 'SHIFT_1797330483183',
+      startedAt: '2026-12-13T21:15:17.711Z',
+      closedAt: '2026-12-15T10:28:02.879Z',
+      closedBy: 'rehan919',
+      totalSales: 111704,
+      orderCount: 76,
+    };
+    const dec17Shift = {
+      id: 'SHIFT_1797542179628',
+      startedAt: '2026-12-16T21:00:44.240Z',
+      closedAt: '2026-12-17T21:16:19.308Z',
+      closedBy: 'mianzeeshan319',
+      openingCash: 3000,
+      expectedDrawerCash: 157340,
+      countedCash: 157340,
+      variance: 0,
+      totalSales: 154340,
+      orderCount: 97,
+    };
+
+    // Cloud is stuck at Dec 15 shift settings + stale Dec 17 opening cash while Dec 17 sales exist
+    const closedUpdateTime = '2026-12-15T10:29:31.047764Z';
+    const startUpdateTime = '2026-12-15T10:29:32.418650Z';
+    const openingUpdateTime = '2026-12-16T21:01:00.000000Z';
+    cloud.collections.tableOrders.set('setting_closedShiftReports', {
+      name: 'projects/test-proj/databases/(default)/documents/tableOrders/setting_closedShiftReports',
+      fields: encodeFields({ key: 'closedShiftReports', value: JSON.stringify([dec15Shift]) }),
+      updateTime: closedUpdateTime,
+    });
+    cloud.collections.tableOrders.set('setting_shiftStartTime', {
+      name: 'projects/test-proj/databases/(default)/documents/tableOrders/setting_shiftStartTime',
+      fields: encodeFields({ key: 'shiftStartTime', value: '2026-12-15T10:28:02.879Z' }),
+      updateTime: startUpdateTime,
+    });
+    cloud.collections.tableOrders.set('setting_shiftOpeningCash', {
+      name: 'projects/test-proj/databases/(default)/documents/tableOrders/setting_shiftOpeningCash',
+      fields: encodeFields({ key: 'shiftOpeningCash', value: '3000' }),
+      updateTime: openingUpdateTime,
+    });
+    cloud.collections.tableOrders.set('sync_versions_v1', {
+      name: 'projects/test-proj/databases/(default)/documents/tableOrders/sync_versions_v1',
+      fields: encodeFields({
+        c_tableOrders: { d_laptop01: '1797169232114_16' },
+        c_sales: { d_laptop01: '1797513020011_1' },
+      }),
+      updateTime: '2026-12-17T21:16:00.000Z',
+    });
+
+    cloud.collections.sales.set('CLOUD_DEC17_1', {
+      name: 'projects/test-proj/databases/(default)/documents/sales/CLOUD_DEC17_1',
+      fields: encodeFields({
+        localId: 1201,
+        orderNumber: 'HBR-1201',
+        shiftId: 'SHIFT_1797542179628',
+        orderType: 'DINE_IN',
+        serverUser: 'mianzeeshan319',
+        items: [{ id: 'm1', menuItemId: 'm1', name: 'Deal 1', price: 86000, qty: 1 }],
+        subtotal: 86000,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        total: 86000,
+        payments: [{ method: 'Cash', amount: 86000 }],
+        totalReceived: 86000,
+        totalChange: 0,
+        createdAt: '2026-12-17T16:30:00.000Z',
+        updatedAt: '2026-12-17T21:16:30.000Z',
+      }),
+      updateTime: '2026-12-17T21:16:30.000Z',
+    });
+    cloud.collections.sales.set('CLOUD_DEC17_2', {
+      name: 'projects/test-proj/databases/(default)/documents/sales/CLOUD_DEC17_2',
+      fields: encodeFields({
+        localId: 1202,
+        orderNumber: 'HBR-1202',
+        shiftId: 'SHIFT_1797542179628',
+        orderType: 'TAKEAWAY',
+        serverUser: 'mianzeeshan319',
+        items: [{ id: 'm2', menuItemId: 'm2', name: 'Karahi', price: 68340, qty: 1 }],
+        subtotal: 68340,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        total: 68340,
+        payments: [{ method: 'Cash', amount: 68340 }],
+        totalReceived: 68340,
+        totalChange: 0,
+        createdAt: '2026-12-17T19:45:00.000Z',
+        updatedAt: '2026-12-17T21:16:35.000Z',
+      }),
+      updateTime: '2026-12-17T21:16:35.000Z',
+    });
+
+    // Laptop (deviceA): closed Dec 17 locally before BUG-025 -> empty outbox & Dec 15 snapshot timestamps
+    const laptopStore = createDeviceStore();
+    laptopStore.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_laptop01' });
+    laptopStore.settings.set('closedShiftReports', {
+      key: 'closedShiftReports',
+      value: JSON.stringify([dec17Shift, dec15Shift]),
+    });
+    laptopStore.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-17T21:16:19.308Z' });
+    laptopStore.settings.set('shiftOpeningCash', { key: 'shiftOpeningCash', value: '0' });
+    laptopStore.settings.set('sync.outbox', {
+      key: 'sync.outbox',
+      value: JSON.stringify({ upserts: {}, deletes: {} }),
+    });
+    laptopStore.settings.set('sync.snapshot', {
+      key: 'sync.snapshot',
+      value: JSON.stringify({
+        tableOrders: {
+          setting_closedShiftReports: closedUpdateTime,
+          setting_shiftStartTime: startUpdateTime,
+        },
+      }),
+    });
+    laptopStore.settings.set('sync.versions', {
+      key: 'sync.versions',
+      value: JSON.stringify({
+        tableOrders: { d_laptop01: '1797169232114_16' },
+        sales: { d_laptop01: '1797513020011_1' },
+      }),
+    });
+
+    // Mobile (deviceB): stale Dec 15 shiftStartTime + Rs 86,000 sale lacking shiftId even though snapshot matches cloud
+    const mobileStore = createDeviceStore();
+    mobileStore.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_mobile01' });
+    mobileStore.settings.set('closedShiftReports', {
+      key: 'closedShiftReports',
+      value: JSON.stringify([dec15Shift]),
+    });
+    mobileStore.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-15T10:28:02.879Z' });
+    mobileStore.settings.set('shiftOpeningCash', { key: 'shiftOpeningCash', value: '3000' });
+    mobileStore.settings.set('sync.outbox', {
+      key: 'sync.outbox',
+      value: JSON.stringify({ upserts: {}, deletes: {} }),
+    });
+    mobileStore.settings.set('sync.watermarks', {
+      key: 'sync.watermarks',
+      value: JSON.stringify({ sales: '2026-12-17T21:17:00.000Z' }),
+    });
+    mobileStore.settings.set('sync.snapshot', {
+      key: 'sync.snapshot',
+      value: JSON.stringify({
+        tableOrders: {
+          setting_closedShiftReports: closedUpdateTime,
+          setting_shiftStartTime: startUpdateTime,
+          setting_shiftOpeningCash: openingUpdateTime,
+        },
+        sales: {
+          CLOUD_DEC17_1: '2026-12-17T21:16:30.000Z',
+        },
+      }),
+    });
+    mobileStore.sales.set(1, {
+      id: 1,
+      cloudId: 'CLOUD_DEC17_1',
+      localId: 1201,
+      orderNumber: 'HBR-1201',
+      timestamp: '2026-12-17T16:30:00.000Z',
+      orderType: 'DINE_IN',
+      serverUser: 'mianzeeshan319',
+      items: [{ id: 'm1', menuItemId: 'm1', name: 'Deal 1', price: 86000, qty: 1 }],
+      subtotal: 86000,
+      discountPercent: 0,
+      discountAmount: 0,
+      deliveryCharge: 0,
+      packingCharge: 0,
+      taxPercent: 0,
+      taxAmount: 0,
+      otherCharge: 0,
+      total: 86000,
+      payments: [{ method: 'Cash', amount: 86000 }],
+      totalReceived: 86000,
+      totalChange: 0,
+    });
+
+    // Confirm mobile pre-sync state matches the user's exact bug report (Dec 17 open, Rs 86k)
+    const ctxMobilePre = await loadDeviceContext(mobileStore, true);
+    const mobileBefore = await ctxMobilePre.shift.buildShiftReport();
+    expect(mobileBefore.orderCount).toBe(1);
+    expect(mobileBefore.totalSales).toBe(86000);
+    expect(mobileBefore.openingCash).toBe(3000);
+
+    // Laptop runs startup-style reconcileShift poll -> detects drift & self-heals cloud
+    const ctxLaptop = await loadDeviceContext(laptopStore, true);
+    const changed = await ctxLaptop.sync.syncNow({ mode: 'poll', reconcileShift: true });
+    expect(changed).toBe(true);
+
+    const cloudClosed = JSON.parse(
+      decodeValue(cloud.collections.tableOrders.get('setting_closedShiftReports')!.fields.value),
+    );
+    expect(cloudClosed.map((s: any) => s.id)).toEqual(['SHIFT_1797542179628', 'SHIFT_1797330483183']);
+    expect(decodeValue(cloud.collections.tableOrders.get('setting_shiftStartTime')!.fields.value)).toBe(
+      '2026-12-17T21:16:19.308Z',
+    );
+    expect(cloud.collections.tableOrders.has('setting_shiftOpeningCash')).toBe(false);
+
+    const manifestFields = decodeFields(cloud.collections.tableOrders.get('sync_versions_v1')!.fields);
+    expect(manifestFields.c_tableOrders?.d_laptop01).toBeTruthy();
+
+    const laptopSnapAfter = JSON.parse(laptopStore.settings.get('sync.snapshot')!.value);
+    expect(laptopSnapAfter.tableOrders.setting_closedShiftReports).not.toBe(closedUpdateTime);
+    expect(laptopSnapAfter.tableOrders.setting_shiftStartTime).not.toBe(startUpdateTime);
+
+    // Second reconcileShift poll on laptop must be completely idempotent (0 writes)
+    cloud.requests.length = 0;
+    const secondChanged = await ctxLaptop.sync.syncNow({ mode: 'poll', reconcileShift: true });
+    expect(secondChanged).toBe(false);
+    expect(cloud.requests.some((r) => r.method === 'PATCH' || r.method === 'DELETE')).toBe(false);
+
+    // Mobile opens Shift Summary (syncShiftState) -> drops to 0 and backfills both Dec 17 archived orders with shiftId
+    const ctxMobile = await loadDeviceContext(mobileStore, true);
+    const mobileSync = await ctxMobile.sync.syncShiftState();
+    expect(mobileSync.synced).toBe(true);
+
+    const mobileAfter = await ctxMobile.shift.buildShiftReport();
+    expect(mobileAfter.orderCount).toBe(0);
+    expect(mobileAfter.totalSales).toBe(0);
+    expect(mobileAfter.openingCash).toBe(0);
+    expect(mobileAfter.startedAt).toBe('2026-12-17T21:16:19.308Z');
+
+    const mobileArchived = await ctxMobile.shift.getClosedShiftReports();
+    expect(mobileArchived.map((s) => s.id)).toEqual(['SHIFT_1797542179628', 'SHIFT_1797330483183']);
+    expect(mobileArchived[0].totalSales).toBe(154340);
+
+    const archivedOrders = ctxMobile.shift.getSalesForShift([...mobileStore.sales.values()], mobileArchived[0]);
+    expect(archivedOrders).toHaveLength(2);
+    expect(archivedOrders.every((s) => s.shiftId === 'SHIFT_1797542179628')).toBe(true);
+  });
+
+  it('BUG-027: heals stale local shift state when corrupt snapshot matches cloud and never overwrites overnight cloud shiftStartTime without a newer closed shift', async () => {
+    const cloud = createMockCloud();
+    vi.stubGlobal('fetch', cloud.fetchMock);
+
+    const closedMorning = {
+      id: 'SHIFT_MORNING',
+      startedAt: '2026-12-17T06:00:00.000Z',
+      closedAt: '2026-12-17T14:00:00.000Z',
+      closedBy: 'cashier_1',
+      totalSales: 12000,
+      orderCount: 14,
+    };
+
+    const closedTime = '2026-12-17T14:00:05.000000Z';
+    const startTime = '2026-12-17T14:00:05.000000Z';
+    const floatTime = '2026-12-17T14:05:00.000000Z';
+
+    cloud.collections.tableOrders.set('setting_closedShiftReports', {
+      name: 'projects/test-proj/databases/(default)/documents/tableOrders/setting_closedShiftReports',
+      fields: encodeFields({ key: 'closedShiftReports', value: JSON.stringify([closedMorning]) }),
+      updateTime: closedTime,
+    });
+    cloud.collections.tableOrders.set('setting_shiftStartTime', {
+      name: 'projects/test-proj/databases/(default)/documents/tableOrders/setting_shiftStartTime',
+      fields: encodeFields({ key: 'shiftStartTime', value: '2026-12-17T14:00:00.000Z' }),
+      updateTime: startTime,
+    });
+    cloud.collections.tableOrders.set('setting_shiftOpeningCash', {
+      name: 'projects/test-proj/databases/(default)/documents/tableOrders/setting_shiftOpeningCash',
+      fields: encodeFields({ key: 'shiftOpeningCash', value: '5000' }),
+      updateTime: floatTime,
+    });
+
+    // Device B has corrupt snapshot matching cloud updateTimes while holding stale Dec 16 shiftStartTime & missing closed shift
+    const deviceB = createDeviceStore();
+    deviceB.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_stale01' });
+    deviceB.settings.set('closedShiftReports', { key: 'closedShiftReports', value: '[]' });
+    deviceB.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-16T10:00:00.000Z' });
+    deviceB.settings.set('shiftOpeningCash', { key: 'shiftOpeningCash', value: '1000' });
+    deviceB.settings.set('sync.snapshot', {
+      key: 'sync.snapshot',
+      value: JSON.stringify({
+        tableOrders: {
+          setting_closedShiftReports: closedTime,
+          setting_shiftStartTime: startTime,
+          setting_shiftOpeningCash: floatTime,
+        },
+      }),
+    });
+
+    const ctxB = await loadDeviceContext(deviceB, true);
+    cloud.requests.length = 0;
+    await ctxB.sync.syncNow({ mode: 'poll', reconcileShift: true });
+
+    expect(deviceB.settings.get('shiftStartTime')?.value).toBe('2026-12-17T14:00:00.000Z');
+    expect(deviceB.settings.get('shiftOpeningCash')?.value).toBe('5000');
+    const healedClosed = JSON.parse(deviceB.settings.get('closedShiftReports')!.value);
+    expect(healedClosed.map((s: any) => s.id)).toEqual(['SHIFT_MORNING']);
+    // Must not overwrite cloud with stale data
+    expect(decodeValue(cloud.collections.tableOrders.get('setting_shiftStartTime')!.fields.value)).toBe(
+      '2026-12-17T14:00:00.000Z',
+    );
+    expect(
+      cloud.requests.some((r) => (r.method === 'PATCH' || r.method === 'DELETE') && r.path.includes('setting_')),
+    ).toBe(false);
+
+    // Device C has a locally fabricated midnight shiftStartTime WITHOUT a newer closed shift
+    const deviceC = createDeviceStore();
+    deviceC.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_midnyt1' });
+    deviceC.settings.set('closedShiftReports', {
+      key: 'closedShiftReports',
+      value: JSON.stringify([closedMorning]),
+    });
+    deviceC.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-18T00:00:00.000Z' });
+    deviceC.settings.set('sync.snapshot', {
+      key: 'sync.snapshot',
+      value: JSON.stringify({
+        tableOrders: {
+          setting_closedShiftReports: closedTime,
+          setting_shiftStartTime: startTime,
+          setting_shiftOpeningCash: floatTime,
+        },
+      }),
+    });
+
+    const ctxC = await loadDeviceContext(deviceC, true);
+    cloud.requests.length = 0;
+    await ctxC.sync.syncNow({ mode: 'poll', reconcileShift: true });
+
+    // Cloud overnight shiftStartTime (14:00Z Dec 17) must remain untouched!
+    expect(decodeValue(cloud.collections.tableOrders.get('setting_shiftStartTime')!.fields.value)).toBe(
+      '2026-12-17T14:00:00.000Z',
+    );
+    expect(
+      cloud.requests.some((r) => (r.method === 'PATCH' || r.method === 'DELETE') && r.path.includes('setting_')),
+    ).toBe(false);
   });
 });

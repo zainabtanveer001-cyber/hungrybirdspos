@@ -164,6 +164,7 @@ export interface SyncOptions {
   includeTier2?: boolean;
   collections?: readonly string[];
   manual?: boolean;
+  reconcileShift?: boolean;
   salesFloorIso?: string;
 }
 
@@ -791,6 +792,19 @@ async function applyMirrorDoc(collection: MirrorCollection, doc: any, updateTime
   lastSentSig.delete(`${collection}/${rawId}`);
 }
 
+function latestClosedShiftTimestamp(records: Array<Record<string, any>>): { iso: string; ms: number } {
+  let iso = '';
+  let ms = Number.NaN;
+  for (const rec of records) {
+    const parsed = Date.parse(String(rec?.closedAt || ''));
+    if (Number.isFinite(parsed) && (!Number.isFinite(ms) || parsed > ms)) {
+      ms = parsed;
+      iso = String(rec.closedAt);
+    }
+  }
+  return { iso, ms };
+}
+
 async function applySyncedSetting(doc: any): Promise<void> {
   const docId = documentId(doc.name);
   if (!isSyncedSettingDocId(docId)) return;
@@ -800,16 +814,12 @@ async function applySyncedSetting(doc: any): Promise<void> {
 
   if (key === 'closedShiftReports') {
     const existing = await db.settings.get(key);
-    const remoteList = parseClosedShiftReportsRaw(data.value);
     const merged = mergeClosedShiftReports<{ id: string; closedAt?: string }>(existing?.value, data.value);
     const serialized = JSON.stringify(merged);
     await runAsRemoteApply(async () => {
       await db.settings.put({ key, value: serialized });
     });
     lastSentSig.delete(`tableOrders/${docId}`);
-    if (merged.length > remoteList.length && isSyncEnabled()) {
-      void pushSetting('closedShiftReports');
-    }
     return;
   }
 
@@ -817,27 +827,15 @@ async function applySyncedSetting(doc: any): Promise<void> {
     const remoteStartStr = String(data.value || '').trim();
     const remoteMs = Date.parse(remoteStartStr);
     const closedRow = await db.settings.get('closedShiftReports');
-    const closedList = parseClosedShiftReportsRaw(closedRow?.value);
-    let newestClosedIso = '';
-    let newestClosedMs = Number.NaN;
-    for (const rec of closedList) {
-      const ms = Date.parse(String(rec.closedAt || ''));
-      if (Number.isFinite(ms) && (!Number.isFinite(newestClosedMs) || ms > newestClosedMs)) {
-        newestClosedMs = ms;
-        newestClosedIso = String(rec.closedAt);
-      }
-    }
+    const newestClosed = latestClosedShiftTimestamp(parseClosedShiftReportsRaw(closedRow?.value));
     if (
-      Number.isFinite(newestClosedMs) &&
-      (!Number.isFinite(remoteMs) || newestClosedMs > remoteMs)
+      Number.isFinite(newestClosed.ms) &&
+      (!Number.isFinite(remoteMs) || newestClosed.ms > remoteMs)
     ) {
       await runAsRemoteApply(async () => {
-        await db.settings.put({ key, value: newestClosedIso });
+        await db.settings.put({ key, value: newestClosed.iso });
       });
       lastSentSig.delete(`tableOrders/${docId}`);
-      if (isSyncEnabled()) {
-        void pushSetting('shiftStartTime');
-      }
       return;
     }
   }
@@ -1274,10 +1272,27 @@ async function pullIncrementalCollection(
       remote[documentId(doc.name)] = doc.updateTime ?? '';
     }
 
-    const changed = Object.keys(remote).filter(
-      (id) => remote[id] !== preSnap[id] && !protectedIds.has(id),
+    const changedSet = new Set(
+      Object.keys(remote).filter(
+        (id) => remote[id] !== preSnap[id] && !protectedIds.has(id),
+      ),
     );
     const byId = new Map(docs.map((d) => [documentId(d.name), d]));
+    if (collection === 'sales' && floorOverrideIso) {
+      for (const doc of docs) {
+        const id = documentId(doc.name);
+        if (changedSet.has(id) || protectedIds.has(id) || !doc?.fields) continue;
+        const remoteShiftId = decodeValue(doc.fields.shiftId);
+        const existing = await db.sales.where('cloudId').equals(id).first();
+        if (
+          !existing ||
+          (typeof remoteShiftId === 'string' && remoteShiftId.trim() && existing.shiftId !== remoteShiftId.trim())
+        ) {
+          changedSet.add(id);
+        }
+      }
+    }
+    const changed = [...changedSet];
     for (const id of changed) {
       const doc = byId.get(id);
       if (doc?.fields) await applyDoc(collection, doc, remote[id]);
@@ -1460,59 +1475,230 @@ async function pullCollection(collection: string, snap: Snapshot): Promise<'chan
 
   const byId = new Map(docs.map((d) => [documentId(d.name), d]));
 
+  let remoteShiftSuperseded = false;
+  if (collection === 'tableOrders') {
+    const localClosedRow = await db.settings.get('closedShiftReports');
+    const localNewest = latestClosedShiftTimestamp(parseClosedShiftReportsRaw(localClosedRow?.value));
+    const remoteStartDoc = byId.get(`${SETTING_PREFIX}shiftStartTime`);
+    const remoteStartStr = remoteStartDoc?.fields
+      ? String(decodeFields(remoteStartDoc.fields).value || '').trim()
+      : '';
+    const remoteStartMs = Date.parse(remoteStartStr);
+    remoteShiftSuperseded =
+      Number.isFinite(localNewest.ms) &&
+      Number.isFinite(remoteStartMs) &&
+      localNewest.ms > remoteStartMs;
+  }
+
   for (const id of orderedChanged) {
+    if (
+      collection === 'tableOrders' &&
+      remoteShiftSuperseded &&
+      (id === `${SETTING_PREFIX}shiftOpeningCash` || id === `${SETTING_PREFIX}shiftOpenedBy`)
+    ) {
+      continue;
+    }
     const doc = byId.get(id) ?? (await fetchDoc(collection, id));
     if (isRateLimited()) return 'error';
     if (doc?.fields) await applyDoc(collection, doc, remote[id]);
   }
 
-  if (mirrorLike && removed.length > 0) {
-    await deleteRemovedLocal(collection as MirrorCollection | 'tableOrders', removed);
+  const effectiveRemoved =
+    collection === 'tableOrders' && remoteShiftSuperseded
+      ? removed.filter(
+          (docId) =>
+            docId !== `${SETTING_PREFIX}shiftOpeningCash` &&
+            docId !== `${SETTING_PREFIX}shiftOpenedBy`,
+        )
+      : removed;
+
+  if (mirrorLike && effectiveRemoved.length > 0) {
+    await deleteRemovedLocal(collection as MirrorCollection | 'tableOrders', effectiveRemoved);
   }
 
+  let pushedDocIds: string[] = [];
   if (collection === 'tableOrders') {
-    for (const key of NON_DELETABLE_SETTING_KEYS) {
-      const docId = `${SETTING_PREFIX}${key}`;
-      if (docId in remote || protectedIds.has(docId)) continue;
-      const localRow = await db.settings.get(key);
-      const hasMeaningfulValue =
-        key === 'closedShiftReports'
-          ? parseClosedShiftReportsRaw(localRow?.value).length > 0
-          : typeof localRow?.value === 'string' && localRow.value.trim().length > 0;
-      if (hasMeaningfulValue) {
-        await pushSetting(key);
-        extraPushed = true;
-      }
-    }
-    const startDocId = `${SETTING_PREFIX}shiftStartTime`;
-    if (!(startDocId in remote) && !protectedIds.has(startDocId)) {
-      const existingStart = await db.settings.get('shiftStartTime');
-      if (!existingStart?.value) {
-        const anchoredStart = await resolveSharedShiftStartAnchor();
-        await runAsRemoteApply(() => db.settings.put({ key: 'shiftStartTime', value: anchoredStart }));
-        await pushSetting('shiftStartTime');
-        extraPushed = true;
-      }
-    }
+    const reconciled = await reconcilePulledShiftSettings(byId, remote, protectedIds);
+    if (reconciled.changed) extraPushed = true;
+    pushedDocIds = reconciled.pushedDocIds;
   }
 
   snap[collection] = mergePulledSnapshot(remote, snap[collection], protectedIds);
-  return changed.length > 0 || removed.length > 0 || snapshotInitialized || extraPushed ? 'changed' : 'unchanged';
+
+  if (pushedDocIds.length > 0) {
+    const afterBox = await getOutbox();
+    const stillPending = new Set([
+      ...(afterBox.upserts.tableOrders ?? []),
+      ...(afterBox.deletes.tableOrders ?? []),
+    ]);
+    if (isRateLimited() || pushedDocIds.some((id) => stillPending.has(id))) {
+      return 'error';
+    }
+  }
+
+  return changed.length > 0 || effectiveRemoved.length > 0 || snapshotInitialized || extraPushed
+    ? 'changed'
+    : 'unchanged';
+}
+
+/**
+ * Reconciles shift state even when cloud `updateTime`s still match `sync.snapshot`
+ * (pre-outbox stranded shift closes or corrupt local snapshots).
+ */
+async function reconcilePulledShiftSettings(
+  byId: Map<string, any>,
+  remote: Record<string, string>,
+  protectedIds: Set<string>,
+): Promise<{ changed: boolean; pushedDocIds: string[] }> {
+  let didMutate = false;
+  const pushedDocIds: string[] = [];
+  let advancedRemoteShiftWindow = false;
+
+  const closedDocId = `${SETTING_PREFIX}closedShiftReports`;
+  const localClosedRow = await db.settings.get('closedShiftReports');
+  const localClosed = parseClosedShiftReportsRaw(localClosedRow?.value);
+  const remoteClosedDoc = byId.get(closedDocId);
+  const remoteClosed = remoteClosedDoc?.fields
+    ? parseClosedShiftReportsRaw(decodeFields(remoteClosedDoc.fields).value)
+    : [];
+  const merged = mergeClosedShiftReports<{ id: string; closedAt?: string }>(localClosed, remoteClosed);
+
+  if (!protectedIds.has(closedDocId)) {
+    const remoteIds = new Set(remoteClosed.map((r) => r.id));
+    const localIds = new Set(localClosed.map((r) => r.id));
+    const remoteMissingIds = merged.some((r) => !remoteIds.has(r.id));
+    const localMissingIds = merged.some((r) => !localIds.has(r.id));
+    const serialized = JSON.stringify(merged);
+
+    if (localMissingIds || (remoteMissingIds && serialized !== String(localClosedRow?.value ?? ''))) {
+      await runAsRemoteApply(() => db.settings.put({ key: 'closedShiftReports', value: serialized }));
+      didMutate = true;
+    }
+    if (remoteMissingIds) {
+      lastSentSig.delete(`tableOrders/${closedDocId}`);
+      protectedIds.add(closedDocId);
+      pushedDocIds.push(closedDocId);
+      await pushSetting('closedShiftReports');
+      didMutate = true;
+      if (isRateLimited()) return { changed: didMutate, pushedDocIds };
+    }
+  }
+
+  const startDocId = `${SETTING_PREFIX}shiftStartTime`;
+  const newestClosed = latestClosedShiftTimestamp(merged);
+
+  if (!protectedIds.has(startDocId)) {
+    const localStartRow = await db.settings.get('shiftStartTime');
+    const localStartStr = typeof localStartRow?.value === 'string' ? localStartRow.value.trim() : '';
+    const localStartMs = Date.parse(localStartStr);
+    const remoteStartDoc = byId.get(startDocId);
+    const remoteStartStr = remoteStartDoc?.fields
+      ? String(decodeFields(remoteStartDoc.fields).value || '').trim()
+      : '';
+    const remoteStartMs = Date.parse(remoteStartStr);
+
+    if (!(startDocId in remote)) {
+      let targetStart = localStartStr;
+      if (Number.isFinite(newestClosed.ms) && (!Number.isFinite(localStartMs) || newestClosed.ms > localStartMs)) {
+        targetStart = newestClosed.iso;
+      } else if (!targetStart) {
+        targetStart = await resolveSharedShiftStartAnchor();
+      }
+      if (targetStart && targetStart !== localStartStr) {
+        await runAsRemoteApply(() => db.settings.put({ key: 'shiftStartTime', value: targetStart }));
+      }
+      lastSentSig.delete(`tableOrders/${startDocId}`);
+      protectedIds.add(startDocId);
+      pushedDocIds.push(startDocId);
+      await pushSetting('shiftStartTime');
+      didMutate = true;
+      if (isRateLimited()) return { changed: didMutate, pushedDocIds };
+    } else if (
+      Number.isFinite(newestClosed.ms) &&
+      (!Number.isFinite(remoteStartMs) || newestClosed.ms > remoteStartMs)
+    ) {
+      const authoritativeStart =
+        Number.isFinite(localStartMs) && localStartMs >= newestClosed.ms
+          ? localStartStr
+          : newestClosed.iso;
+      if (authoritativeStart !== localStartStr) {
+        await runAsRemoteApply(() => db.settings.put({ key: 'shiftStartTime', value: authoritativeStart }));
+      }
+      lastSentSig.delete(`tableOrders/${startDocId}`);
+      protectedIds.add(startDocId);
+      pushedDocIds.push(startDocId);
+      await pushSetting('shiftStartTime');
+      didMutate = true;
+      advancedRemoteShiftWindow = true;
+      if (isRateLimited()) return { changed: didMutate, pushedDocIds };
+    } else if (
+      Number.isFinite(remoteStartMs) &&
+      (!Number.isFinite(localStartMs) || remoteStartMs > localStartMs)
+    ) {
+      await runAsRemoteApply(() => db.settings.put({ key: 'shiftStartTime', value: remoteStartStr }));
+      lastSentSig.delete(`tableOrders/${startDocId}`);
+      didMutate = true;
+
+      for (const key of ['shiftOpeningCash', 'shiftOpenedBy'] as const) {
+        const docId = `${SETTING_PREFIX}${key}`;
+        if (protectedIds.has(docId)) continue;
+        const remoteDoc = byId.get(docId);
+        if (remoteDoc?.fields) {
+          const val = decodeFields(remoteDoc.fields).value;
+          await runAsRemoteApply(() => db.settings.put({ key, value: val }));
+        } else {
+          await runAsRemoteApply(() => db.settings.delete(key));
+        }
+        lastSentSig.delete(`tableOrders/${docId}`);
+      }
+    }
+  }
+
+  if (advancedRemoteShiftWindow) {
+    for (const key of ['shiftOpeningCash', 'shiftOpenedBy'] as const) {
+      const docId = `${SETTING_PREFIX}${key}`;
+      if (protectedIds.has(docId)) continue;
+      const localRow = await db.settings.get(key);
+      const hasRemote = docId in remote;
+      const remoteVal =
+        hasRemote && byId.get(docId)?.fields ? decodeFields(byId.get(docId).fields).value : undefined;
+
+      if (!localRow) {
+        if (hasRemote) {
+          lastSentSig.delete(`tableOrders/${docId}`);
+          protectedIds.add(docId);
+          pushedDocIds.push(docId);
+          await pushSetting(key);
+          didMutate = true;
+        }
+      } else if (key === 'shiftOpeningCash' && Number(localRow.value) <= 0) {
+        if (hasRemote && Number(remoteVal) > 0) {
+          await runAsRemoteApply(() => db.settings.delete(key));
+          lastSentSig.delete(`tableOrders/${docId}`);
+          protectedIds.add(docId);
+          pushedDocIds.push(docId);
+          await pushSetting(key);
+          didMutate = true;
+        }
+      } else if (!hasRemote || String(remoteVal ?? '') !== String(localRow.value ?? '')) {
+        lastSentSig.delete(`tableOrders/${docId}`);
+        protectedIds.add(docId);
+        pushedDocIds.push(docId);
+        await pushSetting(key);
+        didMutate = true;
+      }
+
+      if (isRateLimited()) return { changed: didMutate, pushedDocIds };
+    }
+  }
+
+  return { changed: didMutate, pushedDocIds };
 }
 
 async function resolveSharedShiftStartAnchor(): Promise<string> {
   const closedRow = await db.settings.get('closedShiftReports');
-  const closed = parseClosedShiftReportsRaw(closedRow?.value);
-  let newestClosedIso = '';
-  let newestClosedMs = Number.NaN;
-  for (const rec of closed) {
-    const ms = Date.parse(String(rec.closedAt || ''));
-    if (Number.isFinite(ms) && (!Number.isFinite(newestClosedMs) || ms > newestClosedMs)) {
-      newestClosedMs = ms;
-      newestClosedIso = String(rec.closedAt);
-    }
-  }
-  if (newestClosedIso) return newestClosedIso;
+  const newestClosed = latestClosedShiftTimestamp(parseClosedShiftReportsRaw(closedRow?.value));
+  if (newestClosed.iso) return newestClosed.iso;
 
   const localSales =
     typeof db.sales?.toArray === 'function' ? await db.sales.toArray().catch(() => []) : [];
@@ -1606,18 +1792,19 @@ let inFlight: Promise<boolean> | null = null;
 let tier2Initialized = false;
 let lastOnlineOrdersPullAt = 0;
 
-function normalizeSyncArgs(arg: boolean | SyncOptions): Required<Pick<SyncOptions, 'mode' | 'includeTier2' | 'manual'>> & {
+function normalizeSyncArgs(arg: boolean | SyncOptions): Required<Pick<SyncOptions, 'mode' | 'includeTier2' | 'manual' | 'reconcileShift'>> & {
   collections?: readonly string[];
   salesFloorIso?: string;
 } {
   if (typeof arg === 'boolean') {
-    return { mode: 'full', includeTier2: arg, manual: false };
+    return { mode: 'full', includeTier2: arg, manual: false, reconcileShift: false };
   }
   return {
     mode: arg.mode ?? 'full',
     includeTier2: arg.includeTier2 ?? true,
     collections: arg.collections,
     manual: arg.manual ?? false,
+    reconcileShift: arg.reconcileShift ?? false,
     salesFloorIso: arg.salesFloorIso,
   };
 }
@@ -1626,7 +1813,7 @@ function normalizeSyncArgs(arg: boolean | SyncOptions): Required<Pick<SyncOption
 export function syncNow(options: boolean | SyncOptions = true): Promise<boolean> {
   const opts = normalizeSyncArgs(options);
   if (inFlight) {
-    if (opts.collections?.length || opts.manual) {
+    if (opts.collections?.length || opts.manual || opts.reconcileShift) {
       const prev = inFlight;
       return prev.catch(() => false).then(() => syncNow(options));
     }
@@ -1683,6 +1870,8 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
       if (opts.manual) {
         pullSet.add('tableOrders');
         pullSet.add('sales');
+      } else if (opts.reconcileShift) {
+        pullSet.add('tableOrders');
       }
       const onlineMinInterval =
         Date.now() - lastActivityAt >= IDLE_AFTER_MS
@@ -2173,7 +2362,7 @@ export function startSync(): void {
     if (isTabHidden()) return;
     const returningDevice = Boolean(hasSnap?.value && hasVer?.value);
     if (returningDevice) {
-      await syncNow({ mode: 'poll' });
+      await syncNow({ mode: 'poll', reconcileShift: true });
     } else {
       await syncNow({ mode: 'full', includeTier2: true });
     }
