@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — BUG-025 & BUG-026 (Cross-Device/Account Shift Sync Hardening & Chrome IndexedDB LevelDB Bloat Fix)
+- **Current Phase:** Phase 3 Complete — BUG-027 (Self-Healing Pre-Outbox Shift Drift & Legacy `shiftId` Sync Reconciliation)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-18
 
@@ -212,10 +212,14 @@
   - Added 8 regression tests across `tests/shiftCrossDeviceSync.test.ts` (7) and `tests/shiftArchiveUi.test.tsx` (1).
 - **BUG-026 — Chrome IndexedDB LevelDB MANIFEST OOM Crash Prevention (`src/lib/db/index.ts`, `tests/dbSchema.test.ts`):**
   - Added Dexie `version(25).stores({ settings: 'key' })` to drop the unused secondary index on `settings.value`, preventing large JSON setting values (`sync.snapshot`, `closedShiftReports`, `sync.outbox`) from embedding ~400 KB index keys into LevelDB SSTables and `MANIFEST` metadata (which previously bloated `https_hbpos.vercel.app_0.indexeddb.leveldb` to 7.58 GB / 1.58 GB MANIFEST and crashed Chrome).
+- **BUG-027 — Self-Healing Pre-Outbox Shift Drift & Legacy `shiftId` Reconciliation (`src/lib/sync.ts`, `tests/shiftCrossDeviceSync.test.ts`):**
+  - Added `reconcilePulledShiftSettings()` inside `pullCollection('tableOrders')` so pre-`BUG-025` stranded local shift closes (empty `sync.outbox` while `sync.snapshot.tableOrders` still matched old Firestore `updateTime`s) automatically union-merge and push `closedShiftReports`, `shiftStartTime`, and opening-cash resets/updates to cloud while protecting pushed `updateTime`s in `protectedIds` and leaving stale local snapshots healed against newer cloud shifts without overwriting active overnight shifts.
+  - Added `SyncOptions.reconcileShift` invoked once on returning-device startup (`startSync()`), keeping regular 20s/120s idle polls at a single manifest read, and added missing-`shiftId` backfill for previously synced Dec 17 sales during `syncShiftState()`.
+  - Added 2 regression tests in `tests/shiftCrossDeviceSync.test.ts`.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **60 passed (60)** test files, **310 passed (310)** tests (`15.01s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `21.08s`).
+- `cd hungrybirds-pos-modern && npm test` → **60 passed (60)** test files, **312 passed (312)** tests (`22.77s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `2.21s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `168` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
