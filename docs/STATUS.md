@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 60 (Separated Menu Category Cards, Centered Headings & Break Lines)
+- **Current Phase:** Phase 3 Complete — BUG-025 & BUG-026 (Cross-Device/Account Shift Sync Hardening & Chrome IndexedDB LevelDB Bloat Fix)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-16
+- **Last Updated:** 2026-12-18
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -206,11 +206,17 @@
 - **Slice 60 — Separated Menu Category Cards, Centered Headings & Break Lines (`9eee4e5`):**
   - **Distinct Category Section Cards (`src/components/MenuGrid.tsx`):** Separated every menu category into its own elevated white card (`rounded-2xl border border-[#d6e4ff] shadow-sm`) spaced apart on the POS canvas across `All Items`, `★ Favorites`, single-category views, and search results, topped with centered bold heading pills and full-width horizontal side break lines.
   - Added 2 SSR regression tests in `tests/menuGridCategoriesUi.test.tsx`.
+- **BUG-025 — Cross-Device & Cross-Account Shift Summary & Shift Closing Sync (`src/lib/sync.ts`, `src/lib/syncMap.ts`, `src/lib/shift.ts`, `src/lib/sales.ts`, `src/lib/audit.ts`, `src/components/ShiftSummaryModal.tsx`, `src/components/ClosedShiftDetailView.tsx`, `src/components/BlindCashModal.tsx`, `src/components/OpeningCashModal.tsx`, `src/components/SalesAnalyticsModal.tsx`, `src/components/ProfitLossModal.tsx`, `src/App.tsx`):**
+  - Prioritized shift-close setting pushes (`closedShiftReports`, `shiftStartTime`, `shiftOpeningCash`, `shiftOpenedBy`) ahead of bulk `pushSale` updates, persisted offline/logout-raced writes in `sync.outbox` with race-safe atomic `outboxCache` updates, and flushed in-flight pushes + `sync_versions_v1` (`keepalive`) before `signOut()` clears tokens.
+  - Added union-merge `mergeClosedShiftReports()` by `id`, protected `closedShiftReports` and `shiftStartTime` from remote deletion or midnight local resets, guarded against multi-device double-closes (`ShiftAlreadyClosedError`), added slow-clock skew protection on `recordSale()` and `pushSale()`, synced `shiftOpenedBy` across accounts, generated monotonic collision-free `auditLogs` IDs with legacy 403 outbox self-healing, and auto-refreshed shift screens on open.
+  - Added 8 regression tests across `tests/shiftCrossDeviceSync.test.ts` (7) and `tests/shiftArchiveUi.test.tsx` (1).
+- **BUG-026 — Chrome IndexedDB LevelDB MANIFEST OOM Crash Prevention (`src/lib/db/index.ts`, `tests/dbSchema.test.ts`):**
+  - Added Dexie `version(25).stores({ settings: 'key' })` to drop the unused secondary index on `settings.value`, preventing large JSON setting values (`sync.snapshot`, `closedShiftReports`, `sync.outbox`) from embedding ~400 KB index keys into LevelDB SSTables and `MANIFEST` metadata (which previously bloated `https_hbpos.vercel.app_0.indexeddb.leveldb` to 7.58 GB / 1.58 GB MANIFEST and crashed Chrome).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **58 passed (58)** test files, **301 passed (301)** tests (`19.12s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, `✓ 2033 modules transformed.`, built in `11.39s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `166` files).
+- `cd hungrybirds-pos-modern && npm test` → **60 passed (60)** test files, **310 passed (310)** tests (`15.01s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `21.08s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `168` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
@@ -224,7 +230,7 @@
 ```powershell
 # Production app (hungrybirds-pos-modern)
 cd C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos\hungrybirds-pos-modern
-npm test          # Run 301 Vitest unit & regression tests
+npm test          # Run 310 Vitest unit & regression tests
 npm run lint      # Run Oxlint
 npm run build     # Type-check (tsc -b) and build production bundle to dist/
 npm run dev       # Start local Vite dev server on http://localhost:5173

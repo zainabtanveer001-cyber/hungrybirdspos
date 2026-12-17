@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-18] Cross-Device Shift Sync Hardening & Chrome IndexedDB Bloat Crash Fix (BUG-025 / BUG-026)
+- **Cross-Device & Cross-Account Shift Sync (`src/lib/sync.ts`, `src/lib/syncMap.ts`, `src/lib/shift.ts`, `src/lib/sales.ts`, `src/lib/audit.ts`, `src/components/ShiftSummaryModal.tsx`, `src/components/ClosedShiftDetailView.tsx`, `src/components/BlindCashModal.tsx`, `src/components/OpeningCashModal.tsx`, `src/components/SalesAnalyticsModal.tsx`, `src/components/ProfitLossModal.tsx`, `src/App.tsx`, `tests/shiftCrossDeviceSync.test.ts`, `tests/shiftArchiveUi.test.tsx`):** Prioritized shift setting pushes ahead of bulk sale updates, flushed pending pushes and `sync_versions_v1` before logout, union-merged `closedShiftReports` by `id`, protected overnight `shiftStartTime` past midnight, prevented duplicate multi-device shift closes (`ShiftAlreadyClosedError`), guarded `recordSale()`/`pushSale()` against device clock skew, synced `shiftOpenedBy`, self-healed non-Owner `auditLogs` 403 collisions, and synced shift modals automatically on open.
+- **Dexie v25 `settings.value` Index Removal (`src/lib/db/index.ts`, `tests/dbSchema.test.ts`):** Dropped the unused secondary IndexedDB index on `settings.value` so large JSON settings (`sync.snapshot`, `closedShiftReports`, `sync.outbox`) never bloat Chromium LevelDB SSTable index keys or `MANIFEST` files.
+
 ## [2026-12-16] Separated Menu Category Cards, Centered Headings & Break Lines (Slice 60)
 - **POS Menu Grid Category Separation (`src/components/MenuGrid.tsx`, `tests/menuGridCategoriesUi.test.tsx`):** Converted every menu category group across `All Items`, `★ Favorites`, single-category tabs, and search views into its own separated elevated card with a bold centered title-case heading pill and horizontal side break lines.
 
