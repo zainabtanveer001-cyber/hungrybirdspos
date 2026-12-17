@@ -16,9 +16,11 @@ import {
   documentId,
   encodeFields,
   localOrderPatch,
+  mergeClosedShiftReports,
   mergeCustomerRecords,
   mergePulledSnapshot,
   mergeSeenVersions,
+  parseClosedShiftReportsRaw,
   parseSyncVersionsDoc,
   reconcileMirrorCollection,
   toIso,
@@ -85,6 +87,7 @@ export const SYNCED_SETTING_KEYS = new Set([
   'modifierGroupsLibrary',
   'shiftStartTime',
   'shiftOpeningCash',
+  'shiftOpenedBy',
   'shiftStockDeltas',
   'closedShiftReports',
   'closedShiftManualCosts',
@@ -94,6 +97,15 @@ export const SYNCED_SETTING_KEYS = new Set([
   'ownerPinHash',
   'posFavoriteCards',
   'googleContactsConfig',
+]);
+
+const NON_DELETABLE_SETTING_KEYS = new Set(['closedShiftReports', 'shiftStartTime']);
+const SHIFT_SETTING_KEYS = new Set([
+  'closedShiftReports',
+  'shiftStartTime',
+  'shiftOpeningCash',
+  'shiftOpenedBy',
+  'shiftStockDeltas',
 ]);
 
 const TIER1_COLLECTIONS = [
@@ -152,6 +164,7 @@ export interface SyncOptions {
   includeTier2?: boolean;
   collections?: readonly string[];
   manual?: boolean;
+  salesFloorIso?: string;
 }
 
 /* ------------------------------------------------------------------ status */
@@ -294,7 +307,7 @@ async function rest(
   method: string,
   target: string | Promise<string | null>,
   body?: unknown,
-  opts?: { allowNotFound?: boolean },
+  opts?: { allowNotFound?: boolean; keepalive?: boolean; suppressErrorOn403?: boolean },
 ): Promise<any | null> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     if (isSyncEnabled()) {
@@ -313,12 +326,18 @@ async function rest(
       method,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      ...(opts?.keepalive ? { keepalive: true } : {}),
       signal: AbortSignal.timeout(12_000),
     });
     if (res.status === 404 && opts?.allowNotFound) {
       rateLimitStreak = 0;
       rateLimitUntil = 0;
       return { __notFound: true };
+    }
+    if (res.status === 403 && opts?.suppressErrorOn403) {
+      rateLimitStreak = 0;
+      rateLimitUntil = 0;
+      return { __forbidden: true };
     }
     if (res.status === 429) {
       rateLimitStreak += 1;
@@ -457,7 +476,8 @@ function hasPendingOutbox(box: SyncOutbox): boolean {
 }
 
 async function markOutbox(collection: OutboxCollection, id: string, kind: 'upsert' | 'delete'): Promise<void> {
-  const box = await getOutbox();
+  await getOutbox();
+  const box = outboxCache ?? EMPTY_OUTBOX();
   const up = new Set(box.upserts[collection] ?? []);
   const del = new Set(box.deletes[collection] ?? []);
   if (kind === 'upsert') {
@@ -474,7 +494,8 @@ async function markOutbox(collection: OutboxCollection, id: string, kind: 'upser
 }
 
 async function clearOutbox(collection: OutboxCollection, id: string, kind: 'upsert' | 'delete'): Promise<void> {
-  const box = await getOutbox();
+  await getOutbox();
+  const box = outboxCache ?? EMPTY_OUTBOX();
   const list = (kind === 'upsert' ? box.upserts[collection] : box.deletes[collection]) ?? [];
   if (!list.includes(id)) return;
   const filtered = list.filter((entry) => entry !== id);
@@ -584,7 +605,7 @@ function markCollectionDirty(collection: string): void {
   }
 }
 
-async function runFlushVersionManifest(): Promise<void> {
+async function runFlushVersionManifest(opts?: { keepalive?: boolean }): Promise<void> {
   if (manifestTimer) {
     clearTimeout(manifestTimer);
     manifestTimer = null;
@@ -619,6 +640,7 @@ async function runFlushVersionManifest(): Promise<void> {
     'PATCH',
     url(`tableOrders/${SYNC_VERSIONS_DOC_ID}`, [...maskSet]),
     { fields: encodeFields(fields) },
+    opts?.keepalive ? { keepalive: true } : undefined,
   );
 
   if (res === null) {
@@ -628,15 +650,15 @@ async function runFlushVersionManifest(): Promise<void> {
 }
 
 /** Publishes pending per-collection device version stamps to `tableOrders/sync_versions_v1`. */
-export function flushVersionManifest(): Promise<void> {
+export function flushVersionManifest(opts?: { keepalive?: boolean }): Promise<void> {
   if (manifestInFlight) {
     return manifestInFlight.then(() => {
       if (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush) {
-        return flushVersionManifest();
+        return flushVersionManifest(opts);
       }
     });
   }
-  manifestInFlight = runFlushVersionManifest().finally(() => {
+  manifestInFlight = runFlushVersionManifest(opts).finally(() => {
     manifestInFlight = null;
   });
   return manifestInFlight;
@@ -775,10 +797,81 @@ async function applySyncedSetting(doc: any): Promise<void> {
   const data = decodeFields(doc.fields ?? {});
   const key = String(data.key || docId.slice(SETTING_PREFIX.length));
   if (!SYNCED_SETTING_KEYS.has(key)) return;
+
+  if (key === 'closedShiftReports') {
+    const existing = await db.settings.get(key);
+    const remoteList = parseClosedShiftReportsRaw(data.value);
+    const merged = mergeClosedShiftReports<{ id: string; closedAt?: string }>(existing?.value, data.value);
+    const serialized = JSON.stringify(merged);
+    await runAsRemoteApply(async () => {
+      await db.settings.put({ key, value: serialized });
+    });
+    lastSentSig.delete(`tableOrders/${docId}`);
+    if (merged.length > remoteList.length && isSyncEnabled()) {
+      void pushSetting('closedShiftReports');
+    }
+    return;
+  }
+
+  if (key === 'shiftStartTime') {
+    const remoteStartStr = String(data.value || '').trim();
+    const remoteMs = Date.parse(remoteStartStr);
+    const closedRow = await db.settings.get('closedShiftReports');
+    const closedList = parseClosedShiftReportsRaw(closedRow?.value);
+    let newestClosedIso = '';
+    let newestClosedMs = Number.NaN;
+    for (const rec of closedList) {
+      const ms = Date.parse(String(rec.closedAt || ''));
+      if (Number.isFinite(ms) && (!Number.isFinite(newestClosedMs) || ms > newestClosedMs)) {
+        newestClosedMs = ms;
+        newestClosedIso = String(rec.closedAt);
+      }
+    }
+    if (
+      Number.isFinite(newestClosedMs) &&
+      (!Number.isFinite(remoteMs) || newestClosedMs > remoteMs)
+    ) {
+      await runAsRemoteApply(async () => {
+        await db.settings.put({ key, value: newestClosedIso });
+      });
+      lastSentSig.delete(`tableOrders/${docId}`);
+      if (isSyncEnabled()) {
+        void pushSetting('shiftStartTime');
+      }
+      return;
+    }
+  }
+
   await runAsRemoteApply(async () => {
     await db.settings.put({ key, value: data.value });
   });
   lastSentSig.delete(`tableOrders/${docId}`);
+}
+
+function buildCloudSalePatch(cloudId: string, data: Record<string, any>, updateTime: string): Partial<Sale> {
+  const patch: Partial<Sale> = {
+    cloudId,
+    updatedAt: toIso(data.updatedAt) ?? toIso(updateTime),
+  };
+  if (data.kitchenStatus !== undefined) patch.kitchenStatus = data.kitchenStatus;
+  if (data.deliveryStatus !== undefined) patch.deliveryStatus = data.deliveryStatus;
+  if (data.refundedAmount !== undefined) patch.refundedAmount = data.refundedAmount;
+  if (data.refundStatus !== undefined) patch.refundStatus = data.refundStatus;
+  if (data.refunds !== undefined) patch.refunds = data.refunds;
+  if (data.lockedCost !== undefined) patch.lockedCost = data.lockedCost;
+  if (typeof data.shiftId === 'string' && data.shiftId.trim()) patch.shiftId = data.shiftId.trim();
+  if (typeof data.orderNumber === 'string' && data.orderNumber.trim()) {
+    patch.orderNumber = data.orderNumber.trim();
+  }
+  if (Number(data.localId)) patch.localId = Number(data.localId);
+  if (data.voided !== undefined) patch.voided = Boolean(data.voided);
+  if (data.voidedAt) patch.voidedAt = toIso(data.voidedAt) ?? String(data.voidedAt);
+  if (data.voidedBy) patch.voidedBy = String(data.voidedBy);
+  if (data.voidReason === 'VOIDED' || data.voidReason === 'REPLACED_BY_EDIT') {
+    patch.voidReason = data.voidReason;
+  }
+  if (Array.isArray(data.items)) patch.items = data.items;
+  return patch;
 }
 
 async function applySale(doc: any, updateTime: string): Promise<void> {
@@ -793,28 +886,7 @@ async function applySale(doc: any, updateTime: string): Promise<void> {
       return;
     }
     await runAsRemoteApply(async () => {
-      const patch: Partial<Sale> = {
-        kitchenStatus: data.kitchenStatus,
-        deliveryStatus: data.deliveryStatus,
-        refundedAmount: data.refundedAmount,
-        refundStatus: data.refundStatus,
-        refunds: data.refunds,
-        lockedCost: data.lockedCost,
-        ...(typeof data.shiftId === 'string' && data.shiftId.trim() ? { shiftId: data.shiftId.trim() } : {}),
-        ...(typeof data.orderNumber === 'string' && data.orderNumber.trim()
-          ? { orderNumber: data.orderNumber.trim() }
-          : {}),
-        ...(Number(data.localId) ? { localId: Number(data.localId) } : {}),
-        ...(data.voided !== undefined ? { voided: Boolean(data.voided) } : {}),
-        ...(data.voidedAt ? { voidedAt: toIso(data.voidedAt) ?? String(data.voidedAt) } : {}),
-        ...(data.voidedBy ? { voidedBy: String(data.voidedBy) } : {}),
-        ...(data.voidReason === 'VOIDED' || data.voidReason === 'REPLACED_BY_EDIT'
-          ? { voidReason: data.voidReason }
-          : {}),
-        updatedAt: toIso(data.updatedAt) ?? toIso(updateTime),
-      };
-      if (Array.isArray(data.items)) patch.items = data.items;
-      await db.sales.update(existingByCloud.id!, patch);
+      await db.sales.update(existingByCloud.id!, buildCloudSalePatch(cloudId, data, updateTime));
     });
     return;
   }
@@ -824,13 +896,12 @@ async function applySale(doc: any, updateTime: string): Promise<void> {
   // legitimately hold a different sale under the same numeric id.
   const known = Number(data.localId) ? await db.sales.get(Number(data.localId)) : undefined;
   if (known?.id && known.timestamp === toIso(data.createdAt) && Number(known.total) === Number(data.total ?? known.total)) {
-    if (!known.cloudId || !known.orderNumber) {
-      await runAsRemoteApply(() =>
-        db.sales.update(known.id!, {
-          cloudId,
-          orderNumber: known.orderNumber ?? (typeof data.orderNumber === 'string' ? data.orderNumber : `HBR-${known.id}`),
-        }),
-      );
+    if (!pendingLocalIds.has(String(known.id)) && !pushes.has(`sales/${known.id}`)) {
+      const patch = buildCloudSalePatch(cloudId, data, updateTime);
+      if (!patch.orderNumber && !known.orderNumber) {
+        patch.orderNumber = `HBR-${known.id}`;
+      }
+      await runAsRemoteApply(() => db.sales.update(known.id!, patch));
     }
     return;
   }
@@ -1167,6 +1238,7 @@ async function pullIncrementalCollection(
   fieldPath: string,
   snap: Snapshot,
   watermarks: Watermarks,
+  floorOverrideIso?: string,
 ): Promise<{ outcome: 'changed' | 'unchanged' | 'error'; watermarkUpdated: boolean }> {
   const pullStartEpoch = pushEpoch;
   const preInFlight = inFlightKeys(collection);
@@ -1174,7 +1246,14 @@ async function pullIncrementalCollection(
   const preWatermark = watermarks[collection];
 
   if (preWatermark && preSnap !== undefined) {
-    const sinceIso = computeWatermarkQueryFloor(preWatermark, INCREMENTAL_OVERLAP_MS);
+    let sinceIso = computeWatermarkQueryFloor(preWatermark, INCREMENTAL_OVERLAP_MS);
+    if (floorOverrideIso) {
+      const floorMs = Date.parse(floorOverrideIso);
+      const sinceMs = Date.parse(sinceIso);
+      if (Number.isFinite(floorMs) && (!Number.isFinite(sinceMs) || floorMs < sinceMs)) {
+        sinceIso = new Date(floorMs).toISOString();
+      }
+    }
     const docs = await runStructuredQuery(buildIncrementalQuery(collection, fieldPath, sinceIso));
     if (docs === null) return { outcome: 'error', watermarkUpdated: false };
 
@@ -1338,7 +1417,10 @@ async function pullCollection(collection: string, snap: Snapshot): Promise<'chan
       localIds: localKeys,
       pendingUpsertIds: pendingUpserts,
     });
-    removed = reconciled.toDelete;
+    removed =
+      collection === 'tableOrders'
+        ? reconciled.toDelete.filter((docId) => !NON_DELETABLE_SETTING_KEYS.has(docId.slice(SETTING_PREFIX.length)))
+        : reconciled.toDelete;
     shouldBootstrapCloud = reconciled.shouldBootstrapCloud;
   }
 
@@ -1350,6 +1432,11 @@ async function pullCollection(collection: string, snap: Snapshot): Promise<'chan
     snap[collection] = mergePulledSnapshot(remote, snap[collection], protectedIds);
     const target = collection as MirrorCollection | 'tableOrders';
     await runWithConcurrency(localKeys, PULL_CONCURRENCY, (id) => pushByCollection(target, id));
+    if (collection === 'tableOrders' && !localKeys.includes(`${SETTING_PREFIX}shiftStartTime`)) {
+      const anchoredStart = await resolveSharedShiftStartAnchor();
+      await runAsRemoteApply(() => db.settings.put({ key: 'shiftStartTime', value: anchoredStart }));
+      await pushSetting('shiftStartTime');
+    }
     const afterBox = await getOutbox();
     const hasPending =
       (afterBox.upserts[collection]?.length ?? 0) > 0 || (afterBox.deletes[collection]?.length ?? 0) > 0;
@@ -1357,11 +1444,23 @@ async function pullCollection(collection: string, snap: Snapshot): Promise<'chan
   }
 
   const snapshotInitialized = seen === undefined;
-  if (!changed.length && !removed.length && !snapshotInitialized) return 'unchanged';
+  let extraPushed = false;
+  if (!changed.length && !removed.length && !snapshotInitialized && collection !== 'tableOrders') {
+    return 'unchanged';
+  }
+
+  const orderedChanged =
+    collection === 'tableOrders'
+      ? [...changed].sort((a, b) => {
+          const priority = (id: string) =>
+            id === `${SETTING_PREFIX}closedShiftReports` ? 0 : id === `${SETTING_PREFIX}shiftStartTime` ? 1 : 2;
+          return priority(a) - priority(b);
+        })
+      : changed;
 
   const byId = new Map(docs.map((d) => [documentId(d.name), d]));
 
-  for (const id of changed) {
+  for (const id of orderedChanged) {
     const doc = byId.get(id) ?? (await fetchDoc(collection, id));
     if (isRateLimited()) return 'error';
     if (doc?.fields) await applyDoc(collection, doc, remote[id]);
@@ -1371,14 +1470,87 @@ async function pullCollection(collection: string, snap: Snapshot): Promise<'chan
     await deleteRemovedLocal(collection as MirrorCollection | 'tableOrders', removed);
   }
 
+  if (collection === 'tableOrders') {
+    for (const key of NON_DELETABLE_SETTING_KEYS) {
+      const docId = `${SETTING_PREFIX}${key}`;
+      if (docId in remote || protectedIds.has(docId)) continue;
+      const localRow = await db.settings.get(key);
+      const hasMeaningfulValue =
+        key === 'closedShiftReports'
+          ? parseClosedShiftReportsRaw(localRow?.value).length > 0
+          : typeof localRow?.value === 'string' && localRow.value.trim().length > 0;
+      if (hasMeaningfulValue) {
+        await pushSetting(key);
+        extraPushed = true;
+      }
+    }
+    const startDocId = `${SETTING_PREFIX}shiftStartTime`;
+    if (!(startDocId in remote) && !protectedIds.has(startDocId)) {
+      const existingStart = await db.settings.get('shiftStartTime');
+      if (!existingStart?.value) {
+        const anchoredStart = await resolveSharedShiftStartAnchor();
+        await runAsRemoteApply(() => db.settings.put({ key: 'shiftStartTime', value: anchoredStart }));
+        await pushSetting('shiftStartTime');
+        extraPushed = true;
+      }
+    }
+  }
+
   snap[collection] = mergePulledSnapshot(remote, snap[collection], protectedIds);
-  return changed.length > 0 || removed.length > 0 || snapshotInitialized ? 'changed' : 'unchanged';
+  return changed.length > 0 || removed.length > 0 || snapshotInitialized || extraPushed ? 'changed' : 'unchanged';
+}
+
+async function resolveSharedShiftStartAnchor(): Promise<string> {
+  const closedRow = await db.settings.get('closedShiftReports');
+  const closed = parseClosedShiftReportsRaw(closedRow?.value);
+  let newestClosedIso = '';
+  let newestClosedMs = Number.NaN;
+  for (const rec of closed) {
+    const ms = Date.parse(String(rec.closedAt || ''));
+    if (Number.isFinite(ms) && (!Number.isFinite(newestClosedMs) || ms > newestClosedMs)) {
+      newestClosedMs = ms;
+      newestClosedIso = String(rec.closedAt);
+    }
+  }
+  if (newestClosedIso) return newestClosedIso;
+
+  const localSales =
+    typeof db.sales?.toArray === 'function' ? await db.sales.toArray().catch(() => []) : [];
+  let earliestIso = '';
+  let earliestMs = Number.NaN;
+  for (const sale of localSales) {
+    if (!sale || sale.shiftId || sale.voided) continue;
+    if (sale.voidReason === 'VOIDED' || sale.voidReason === 'REPLACED_BY_EDIT') continue;
+    const ms = Date.parse(String(sale.timestamp || ''));
+    if (Number.isFinite(ms) && (!Number.isFinite(earliestMs) || ms < earliestMs)) {
+      earliestMs = ms;
+      earliestIso = String(sale.timestamp);
+    }
+  }
+  if (earliestIso) return earliestIso;
+
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
 }
 
 /** Retries any pending offline/failed pushes with bounded concurrency; stops early on 429. */
 async function flushOutbox(): Promise<{ hadError: boolean; flushedTier2: boolean }> {
   const box = await getOutbox();
-  if (!hasPendingOutbox(box)) return { hadError: false, flushedTier2: false };
+  const hasQueued = hasPendingOutbox(box);
+
+  const queuedSaleIds = new Set(box.upserts.sales ?? []);
+  const unsyncedSaleIds: number[] = [];
+  if (typeof db.sales?.toArray === 'function') {
+    const allLocalSales = await db.sales.toArray().catch(() => []);
+    for (const sale of allLocalSales) {
+      if (!sale?.cloudId && sale?.id != null && !queuedSaleIds.has(String(sale.id))) {
+        queuedSaleIds.add(String(sale.id));
+        unsyncedSaleIds.push(sale.id);
+      }
+    }
+  }
+
+  if (!hasQueued && unsyncedSaleIds.length === 0) return { hadError: false, flushedTier2: false };
 
   const jobs: Array<() => Promise<void>> = [];
   let flushedTier2 = false;
@@ -1400,6 +1572,9 @@ async function flushOutbox(): Promise<{ hadError: boolean; flushedTier2: boolean
   for (const localIdStr of box.upserts.sales ?? []) {
     const localId = Number(localIdStr);
     if (Number.isFinite(localId) && localId > 0) jobs.push(() => pushSale(localId));
+  }
+  for (const localId of unsyncedSaleIds) {
+    jobs.push(() => pushSale(localId));
   }
 
   for (const phoneId of box.upserts.customers ?? []) {
@@ -1433,6 +1608,7 @@ let lastOnlineOrdersPullAt = 0;
 
 function normalizeSyncArgs(arg: boolean | SyncOptions): Required<Pick<SyncOptions, 'mode' | 'includeTier2' | 'manual'>> & {
   collections?: readonly string[];
+  salesFloorIso?: string;
 } {
   if (typeof arg === 'boolean') {
     return { mode: 'full', includeTier2: arg, manual: false };
@@ -1442,13 +1618,23 @@ function normalizeSyncArgs(arg: boolean | SyncOptions): Required<Pick<SyncOption
     includeTier2: arg.includeTier2 ?? true,
     collections: arg.collections,
     manual: arg.manual ?? false,
+    salesFloorIso: arg.salesFloorIso,
   };
 }
 
 /** Flushes queued local writes, polls `tableOrders/sync_versions_v1`, and pulls only dirty/due collections. */
 export function syncNow(options: boolean | SyncOptions = true): Promise<boolean> {
   const opts = normalizeSyncArgs(options);
-  inFlight ??= (async () => {
+  if (inFlight) {
+    if (opts.collections?.length || opts.manual) {
+      const prev = inFlight;
+      return prev.catch(() => false).then(() => syncNow(options));
+    }
+    return inFlight;
+  }
+
+  let currentRun: Promise<boolean>;
+  currentRun = (async () => {
     if (!isSyncEnabled()) {
       setStatus({ state: 'off', rateLimited: false, retryAt: undefined });
       return false;
@@ -1494,6 +1680,10 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
       collectionsToPull = [...new Set(opts.collections)];
     } else if (opts.mode === 'poll') {
       const pullSet = new Set(diffRemoteVersions(manifest.collections, seenVersions, deviceId, ALL_COLLECTIONS));
+      if (opts.manual) {
+        pullSet.add('tableOrders');
+        pullSet.add('sales');
+      }
       const onlineMinInterval =
         Date.now() - lastActivityAt >= IDLE_AFTER_MS
           ? IDLE_ONLINE_ORDERS_MIN_INTERVAL_MS
@@ -1519,7 +1709,7 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
           outcome = res.outcome;
           if (res.watermarkUpdated) watermarksChanged = true;
         } else if (collection === 'sales') {
-          const res = await pullIncrementalCollection('sales', 'updatedAt', snap, watermarks);
+          const res = await pullIncrementalCollection('sales', 'updatedAt', snap, watermarks, opts.salesFloorIso);
           outcome = res.outcome;
           if (res.watermarkUpdated) watermarksChanged = true;
         } else if (collection === 'auditLogs') {
@@ -1588,9 +1778,138 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
     }
     return changed;
   })().finally(() => {
-    inFlight = null;
+    if (inFlight === currentRun) inFlight = null;
   });
-  return inFlight;
+  inFlight = currentRun;
+  return currentRun;
+}
+
+let shiftSyncInFlight: Promise<{ synced: boolean; error?: string }> | null = null;
+
+/** Pulls latest shift settings FIRST, then fresh active/closed-shift sales, expenses & stock. */
+export function syncShiftState(): Promise<{ synced: boolean; error?: string }> {
+  if (shiftSyncInFlight) return shiftSyncInFlight;
+  shiftSyncInFlight = (async () => {
+    if (!isSyncEnabled()) return { synced: false, error: 'Local only' };
+    if (isRateLimited()) return { synced: false, error: status.error };
+
+    await syncNow({ collections: ['tableOrders'], manual: true });
+    if (isRateLimited()) return { synced: false, error: status.error };
+
+    const [startRow, closedRow] = await Promise.all([
+      db.settings.get('shiftStartTime'),
+      db.settings.get('closedShiftReports'),
+    ]);
+    const closedList = parseClosedShiftReportsRaw(closedRow?.value);
+    const candidateMsList = [
+      startRow?.value ? Date.parse(String(startRow.value)) : Number.NaN,
+      closedList[0]?.startedAt ? Date.parse(String(closedList[0].startedAt)) : Number.NaN,
+    ].filter((ms) => Number.isFinite(ms));
+
+    let salesFloorIso: string | undefined;
+    if (candidateMsList.length > 0) {
+      const minCandidate = Math.min(...candidateMsList) - INCREMENTAL_OVERLAP_MS;
+      const minAllowed = Date.now() - 48 * 60 * 60 * 1000;
+      salesFloorIso = new Date(Math.max(minAllowed, minCandidate)).toISOString();
+    }
+
+    await syncNow({
+      collections: ['sales', 'expenses', 'inventory'],
+      manual: true,
+      salesFloorIso,
+    });
+    return {
+      synced: !isRateLimited() && status.state !== 'error',
+      error: status.error,
+    };
+  })().finally(() => {
+    shiftSyncInFlight = null;
+  });
+  return shiftSyncInFlight;
+}
+
+/** Pushes specific shared settings and flushes the version manifest immediately. */
+export async function pushShiftSettingsSync(keys: readonly string[], queueIfSignedOut = false): Promise<boolean> {
+  if (!queueIfSignedOut && !isSyncEnabled() && !(await hasPriorCloudSync())) return false;
+  const cleanKeys = [...new Set(keys)].filter((k) => SYNCED_SETTING_KEYS.has(k));
+  if (cleanKeys.length === 0) return true;
+  await Promise.all(cleanKeys.map((k) => pushSetting(k, queueIfSignedOut)));
+  if (!isSyncEnabled() || isRateLimited()) return false;
+  if (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush) {
+    await flushVersionManifest();
+  }
+  const box = await getOutbox();
+  const pendingTable = new Set([...(box.upserts.tableOrders ?? []), ...(box.deletes.tableOrders ?? [])]);
+  return !isRateLimited() && cleanKeys.every((k) => !pendingTable.has(`${SETTING_PREFIX}${k}`));
+}
+
+/**
+ * Pushes shift-close settings BEFORE individual sale updates so other devices see the closed shift
+ * and updated shift window immediately even if account switch or offline interruption occurs.
+ */
+export async function pushShiftCloseSync(updatedSaleIds: readonly number[], queueIfSignedOut = false): Promise<boolean> {
+  if (!queueIfSignedOut && !isSyncEnabled() && !(await hasPriorCloudSync())) return false;
+  const shiftKeys = ['closedShiftReports', 'shiftStartTime', 'shiftOpeningCash', 'shiftOpenedBy'];
+  const deltasRow = await db.settings.get('shiftStockDeltas');
+  const boxBefore = await getOutbox();
+  const snapBefore = await getSnapshot();
+  const deltaDocId = `${SETTING_PREFIX}shiftStockDeltas`;
+  if (
+    deltasRow ||
+    (boxBefore.upserts.tableOrders ?? []).includes(deltaDocId) ||
+    (boxBefore.deletes.tableOrders ?? []).includes(deltaDocId) ||
+    (snapBefore.tableOrders && deltaDocId in snapBefore.tableOrders)
+  ) {
+    shiftKeys.push('shiftStockDeltas');
+  }
+
+  await Promise.all(shiftKeys.map((k) => pushSetting(k, queueIfSignedOut)));
+  if (isSyncEnabled() && !isRateLimited() && (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush)) {
+    await flushVersionManifest();
+  }
+
+  const uniqueIds = [...new Set(updatedSaleIds)].filter((id) => Number.isFinite(id) && id > 0);
+  if (uniqueIds.length > 0) {
+    await Promise.all(uniqueIds.map((id) => pushSale(id, queueIfSignedOut)));
+  }
+
+  if (!isSyncEnabled() || isRateLimited()) return false;
+  if (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush) {
+    await flushVersionManifest();
+  }
+
+  const boxAfter = await getOutbox();
+  const pendingTable = new Set([
+    ...(boxAfter.upserts.tableOrders ?? []),
+    ...(boxAfter.deletes.tableOrders ?? []),
+  ]);
+  const pendingSales = new Set(boxAfter.upserts.sales ?? []);
+  return (
+    !isRateLimited() &&
+    shiftKeys.every((k) => !pendingTable.has(`${SETTING_PREFIX}${k}`)) &&
+    uniqueIds.every((id) => !pendingSales.has(String(id)))
+  );
+}
+
+/** Awaits in-flight Firestore pushes and flushes the version manifest before clearing auth on logout. */
+export async function flushPendingSyncBeforeLogout(timeoutMs = 2500): Promise<void> {
+  if (!isSyncEnabled()) return;
+  const flushWork = (async () => {
+    const waited = new Set<Promise<void>>();
+    while (true) {
+      const pending = [...pushes.values()].filter((p) => !waited.has(p));
+      if (pending.length === 0) break;
+      for (const p of pending) waited.add(p);
+      await Promise.allSettled(pending);
+    }
+    if (!isRateLimited() && (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush)) {
+      await flushVersionManifest({ keepalive: true });
+    }
+  })();
+  await Promise.race([
+    flushWork,
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
 }
 
 /* ------------------------------------------- leader lease, hooks & scheduler */
@@ -1820,7 +2139,7 @@ function wake(): void {
 
 function handlePageHide(): void {
   if (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush) {
-    void flushVersionManifest();
+    void flushVersionManifest({ keepalive: true });
   }
   releaseLeaderLease();
 }
@@ -1868,6 +2187,9 @@ export function stopSync(): void {
   timer = null;
   if (manifestTimer) clearTimeout(manifestTimer);
   manifestTimer = null;
+  if (isSyncEnabled() && !isRateLimited() && (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush)) {
+    void flushVersionManifest({ keepalive: true });
+  }
   if (typeof window !== 'undefined') {
     window.removeEventListener('online', wake);
     window.removeEventListener('focus', wakeIfStale);
@@ -1897,9 +2219,12 @@ function recordPushTouch(key: string): void {
 let activePushSlots = 0;
 const pushSlotWaiters: Array<() => void> = [];
 
-async function withPushSlot<T>(task: () => Promise<T>): Promise<T> {
+async function withPushSlot<T>(task: () => Promise<T>, priority = false): Promise<T> {
   if (activePushSlots >= MAX_ACTIVE_PUSHES) {
-    await new Promise<void>((resolve) => pushSlotWaiters.push(resolve));
+    await new Promise<void>((resolve) => {
+      if (priority) pushSlotWaiters.unshift(resolve);
+      else pushSlotWaiters.push(resolve);
+    });
   }
   activePushSlots += 1;
   try {
@@ -1912,10 +2237,10 @@ async function withPushSlot<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** Serialises pushes per document and caps global concurrent Firestore writes to avoid 429 bursts. */
-function enqueue(key: string, task: () => Promise<void>): Promise<void> {
+function enqueue(key: string, task: () => Promise<void>, priority = false): Promise<void> {
   recordPushTouch(key);
   const previous = pushes.get(key) ?? Promise.resolve();
-  const next = previous.then(() => withPushSlot(task)).catch(() => undefined);
+  const next = previous.then(() => withPushSlot(task, priority)).catch(() => undefined);
   pushes.set(key, next);
   void next.finally(() => {
     recordPushTouch(key);
@@ -1949,15 +2274,26 @@ function stripOversizedImages(payload: Record<string, unknown>): void {
   }
 }
 
+async function hasPriorCloudSync(): Promise<boolean> {
+  const row = await db.settings.get(SNAPSHOT_KEY);
+  return Boolean(row?.value);
+}
+
 function pushMirrorDoc(collection: MirrorCollection, id: string): Promise<void> {
   const queueKey = `${collection}/${id}`;
+  const enabledAtCall = isSyncEnabled();
   return enqueue(queueKey, async () => {
-    if (!isSyncEnabled()) return;
+    if (!isSyncEnabled() && !enabledAtCall && !(await hasPriorCloudSync())) return;
     const table = mirrorTable(collection);
     if (!table) return;
 
     const lookupKey = localMirrorKey(collection, id);
     const row = lookupKey === null ? undefined : await table.get(lookupKey);
+    if (!isSyncEnabled()) {
+      await markOutbox(collection, id, row ? 'upsert' : 'delete');
+      return;
+    }
+
     const box = await getOutbox();
 
     if (!row) {
@@ -1986,8 +2322,18 @@ function pushMirrorDoc(collection: MirrorCollection, id: string): Promise<void> 
     if (lastSentSig.get(queueKey) === sig && !pendingUp) return;
 
     await markOutbox(collection, id, 'upsert');
-    const res = await rest('PATCH', url(`${collection}/${encodeURIComponent(id)}`), { fields: encodeFields(payload) });
+    const res = await rest(
+      'PATCH',
+      url(`${collection}/${encodeURIComponent(id)}`),
+      { fields: encodeFields(payload) },
+      collection === 'auditLogs' ? { suppressErrorOn403: true } : undefined,
+    );
     if (res !== null) {
+      if (res.__forbidden && collection === 'auditLogs') {
+        lastSentSig.set(queueKey, sig);
+        await clearOutbox('auditLogs', id, 'upsert');
+        return;
+      }
       lastSentSig.set(queueKey, sig);
       await clearOutbox(collection, id, 'upsert');
       await rememberPush(collection, id, res);
@@ -2009,13 +2355,20 @@ export function pushInventory(id: string): Promise<void> {
 }
 
 /** Syncs a shared shop setting document under `tableOrders/setting_<key>`. */
-export function pushSetting(key: string): Promise<void> {
+export function pushSetting(key: string, forceQueue = false): Promise<void> {
   if (!SYNCED_SETTING_KEYS.has(key)) return Promise.resolve();
   const docId = `${SETTING_PREFIX}${key}`;
   const queueKey = `tableOrders/${docId}`;
+  const priority = SHIFT_SETTING_KEYS.has(key);
+  const enabledAtCall = isSyncEnabled() || forceQueue;
   return enqueue(queueKey, async () => {
-    if (!isSyncEnabled()) return;
+    if (!isSyncEnabled() && !enabledAtCall && !(await hasPriorCloudSync())) return;
     const row = await db.settings.get(key);
+    if (!isSyncEnabled()) {
+      await markOutbox('tableOrders', docId, row ? 'upsert' : 'delete');
+      return;
+    }
+
     const box = await getOutbox();
 
     if (!row) {
@@ -2047,19 +2400,31 @@ export function pushSetting(key: string): Promise<void> {
       await rememberPush('tableOrders', docId, res);
       markCollectionDirty('tableOrders');
     }
-  });
+  }, priority);
 }
 
 /** Pushes a new sale (`POST`) or updates an existing cloud sale (`PATCH`, e.g. KDS status, refund, lockedCost). */
-export function pushSale(localId: number): Promise<void> {
+export function pushSale(localId: number, forceQueue = false): Promise<void> {
   const queueKey = `sales/${localId}`;
+  const enabledAtCall = isSyncEnabled() || forceQueue;
   return enqueue(queueKey, async () => {
-    if (!isSyncEnabled()) return;
+    if (!isSyncEnabled() && !enabledAtCall && !(await hasPriorCloudSync())) return;
     const sale = await db.sales.get(localId);
     if (!sale) {
       await clearOutbox('sales', String(localId), 'upsert');
       return;
     }
+    if (!isSyncEnabled()) {
+      await markOutbox('sales', String(localId), 'upsert');
+      return;
+    }
+
+    const watermarks = await getWatermarks();
+    const wmMs = watermarks.sales ? Date.parse(watermarks.sales) : Number.NaN;
+    const nowMs = Date.now();
+    const safeUpdatedAt = new Date(
+      Number.isFinite(wmMs) && wmMs >= nowMs ? wmMs + 1000 : nowMs,
+    ).toISOString();
 
     const { id: _id, cloudId, ...payload } = sale;
     const bodyPayload = {
@@ -2067,7 +2432,7 @@ export function pushSale(localId: number): Promise<void> {
       localId: sale.localId ?? localId,
       orderNumber: sale.orderNumber ?? getSaleOrderNumber({ ...sale, id: localId }),
       createdAt: sale.createdAt ?? sale.timestamp,
-      updatedAt: new Date().toISOString(),
+      updatedAt: safeUpdatedAt,
     };
     const sig = JSON.stringify({ ...payload, cloudId: cloudId ?? '' });
     const box = await getOutbox();
@@ -2131,12 +2496,17 @@ export function pushCustomer(phoneId: string): Promise<void> {
   const cleanId = normalizePhone(phoneId) || String(phoneId || '').trim();
   if (!cleanId || /^__.*__$/.test(cleanId)) return Promise.resolve();
   const queueKey = `customers/${cleanId}`;
+  const enabledAtCall = isSyncEnabled();
 
   return enqueue(queueKey, async () => {
-    if (!isSyncEnabled()) return;
+    if (!isSyncEnabled() && !enabledAtCall && !(await hasPriorCloudSync())) return;
     const row = (await db.customers.get(cleanId)) ?? (await db.customers.get(phoneId));
     if (!row) {
       await clearOutbox('customers', cleanId, 'upsert');
+      return;
+    }
+    if (!isSyncEnabled()) {
+      await markOutbox('customers', cleanId, 'upsert');
       return;
     }
 

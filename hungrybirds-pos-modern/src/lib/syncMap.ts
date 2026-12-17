@@ -465,3 +465,69 @@ export function buildIncrementalQuery(collectionId: string, fieldPath: string, s
     },
   };
 }
+
+/** Safely parses a serialized JSON string or array into closed-shift record objects with non-empty string IDs. */
+export function parseClosedShiftReportsRaw(raw: unknown): Array<Record<string, any>> {
+  if (!raw) return [];
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (item): item is Record<string, any> =>
+      Boolean(item) && typeof item === 'object' && typeof (item as any).id === 'string' && (item as any).id.trim().length > 0,
+  );
+}
+
+function shiftRecordRichness(record: Record<string, any>): number {
+  let score = 0;
+  for (const value of Object.values(record)) {
+    if (value !== undefined && value !== null) score += 1;
+  }
+  if (Array.isArray(record.categorySales) && record.categorySales.length > 0) score += 5;
+  if (record.denominations && typeof record.denominations === 'object' && Object.keys(record.denominations).length > 0) {
+    score += 3;
+  }
+  if (typeof record.note === 'string' && record.note.trim().length > 0) score += 2;
+  if (typeof record.openedBy === 'string' && record.openedBy.trim().length > 0) score += 1;
+  if (record.netProfit !== undefined && record.netProfit !== null) score += 1;
+  if (record.uniqueCustomerCount !== undefined && record.uniqueCustomerCount !== null) score += 1;
+  return score;
+}
+
+/**
+ * Union-merges local and remote closed-shift archives by `id` without clobbering offline
+ * or multi-terminal closes, keeping the richest snapshot on duplicate IDs and sorting newest-first.
+ */
+export function mergeClosedShiftReports<T extends { id: string; closedAt?: string }>(
+  localRaw: unknown,
+  remoteRaw: unknown,
+): T[] {
+  const byId = new Map<string, Record<string, any>>();
+
+  for (const rec of parseClosedShiftReportsRaw(localRaw)) {
+    byId.set(rec.id, rec);
+  }
+  for (const rec of parseClosedShiftReportsRaw(remoteRaw)) {
+    const existing = byId.get(rec.id);
+    if (!existing || shiftRecordRichness(rec) >= shiftRecordRichness(existing)) {
+      byId.set(rec.id, rec);
+    }
+  }
+
+  return [...byId.values()].sort((a, b) => {
+    const aMs = Date.parse(String(a.closedAt || ''));
+    const bMs = Date.parse(String(b.closedAt || ''));
+    const aValid = Number.isFinite(aMs);
+    const bValid = Number.isFinite(bMs);
+    if (aValid && bValid && bMs !== aMs) return bMs - aMs;
+    if (bValid && !aValid) return 1;
+    if (aValid && !bValid) return -1;
+    return String(b.id).localeCompare(String(a.id));
+  }) as T[];
+}

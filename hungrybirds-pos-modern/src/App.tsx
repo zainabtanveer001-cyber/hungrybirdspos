@@ -4,7 +4,14 @@ import { db } from './lib/db';
 import { logAudit } from './lib/audit';
 import { useLive } from './lib/useLive';
 import { initializeApp, readSession, signOut, verifyStoredSession } from './lib/auth';
-import { getSyncStatus, startSync, stopSync, subscribeToSync, syncNow } from './lib/sync';
+import {
+  flushPendingSyncBeforeLogout,
+  getSyncStatus,
+  startSync,
+  stopSync,
+  subscribeToSync,
+  syncNow,
+} from './lib/sync';
 import {
   addToCart,
   calculateCartTotals,
@@ -138,6 +145,7 @@ function App() {
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const addedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loggingOutRef = useRef(false);
 
   const totals = calculateCartTotals(cart, charges);
   const cartQtyByMenuId = useMemo(() => countCartByMenuId(cart), [cart]);
@@ -518,18 +526,25 @@ function App() {
     }
   }
 
-  function handleLogout() {
-    disconnectGoogleContacts(false);
-    signOut();
-    setSession(null);
-    resetOrder();
-    setPendingPinScreen(null);
-    setAnalyticsOpen(false);
-    setPnlOpen(false);
-    setShiftSummaryOpen(false);
-    setExpensesOpen(false);
-    setPinForSalesHistory(false);
-    setSalesOpen(false);
+  async function handleLogout() {
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
+    try {
+      await flushPendingSyncBeforeLogout(2500);
+    } finally {
+      disconnectGoogleContacts(false);
+      signOut();
+      setSession(null);
+      resetOrder();
+      setPendingPinScreen(null);
+      setAnalyticsOpen(false);
+      setPnlOpen(false);
+      setShiftSummaryOpen(false);
+      setExpensesOpen(false);
+      setPinForSalesHistory(false);
+      setSalesOpen(false);
+      loggingOutRef.current = false;
+    }
   }
 
   async function handleReopenSale(sale: Sale) {
@@ -663,7 +678,7 @@ function App() {
           </span>
           <button
             type="button"
-            onClick={handleLogout}
+            onClick={() => void handleLogout()}
             aria-label="Logout"
             className="bg-white hover:bg-red-50 text-[#000000] hover:text-red-700 border border-[#788991] px-2.5 sm:px-4 h-9 rounded-[8px] text-xs font-medium transition flex items-center gap-1 sm:gap-1.5 shrink-0"
           >
@@ -678,7 +693,7 @@ function App() {
           username={session.username}
           open={navOpen}
           onClose={() => setNavOpen(false)}
-          onSignOut={handleLogout}
+          onSignOut={() => void handleLogout()}
           onOpenKds={() => setKdsOpen(true)}
           onOpenHeldOrders={() => setHeldOpen(true)}
           onOpenDeliveries={() => setDeliveriesOpen(true)}

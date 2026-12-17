@@ -4,16 +4,24 @@ import { computeCategoryBreakdown } from './categoryAnalytics';
 import type { CategorySalesRow } from './categoryAnalytics';
 import { buildShiftCustomers } from './customers';
 import { collectLineIngredientRequirements } from './deals';
-import { clearShiftStockDeltas } from './inventory';
+import { clearShiftStockDeltas, SHIFT_STOCK_DELTAS_KEY } from './inventory';
 import { collectModifierIngredientUsage } from './modifiers';
 import { isActiveSale } from './orderSearch';
 import { summarizeSalesPriceOverrides } from './priceOverride';
 import type { PriceOverrideSummary } from './priceOverride';
 import { isApproved } from './suppliers';
-import type { Expense, InventoryItem, MenuItem, Recipe, Sale } from './db/types';
+import {
+  isSyncEnabled,
+  pushShiftCloseSync,
+  pushShiftSettingsSync,
+  syncShiftState,
+} from './sync';
+import { mergeClosedShiftReports } from './syncMap';
+import type { Category, Expense, InventoryItem, MenuItem, Recipe, Sale } from './db/types';
 
 const SHIFT_START = 'shiftStartTime';
 const OPENING_CASH = 'shiftOpeningCash';
+export const SHIFT_OPENED_BY_KEY = 'shiftOpenedBy';
 export const CLOSED_SHIFT_REPORTS_KEY = 'closedShiftReports';
 
 export const PKR_DENOMINATIONS = [5000, 1000, 500, 100, 50, 20, 10] as const;
@@ -29,6 +37,7 @@ export interface ClosedShiftRecord {
   id: string;
   startedAt: string;
   closedAt: string;
+  openedBy?: string;
   closedBy: string;
   role?: string;
   openingCash: number;
@@ -56,6 +65,26 @@ export interface ClosedShiftRecord {
   shiftExpenses?: number;
   netProfit?: number;
   uniqueCustomerCount?: number;
+}
+
+export interface CloseShiftResult extends ClosedShiftRecord {
+  syncedToCloud?: boolean;
+}
+
+export interface CloseShiftOptions {
+  expectedShiftStart?: string;
+  skipSync?: boolean;
+}
+
+/** Raised when another device/account closed the current shift before this device confirmed close. */
+export class ShiftAlreadyClosedError extends Error {
+  latestShift?: ClosedShiftRecord;
+
+  constructor(message: string, latestShift?: ClosedShiftRecord) {
+    super(message);
+    this.name = 'ShiftAlreadyClosedError';
+    this.latestShift = latestShift;
+  }
 }
 
 function roundTwo(value: number): number {
@@ -164,13 +193,39 @@ function startOfTodayIso(): string {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
 }
 
-/** Initializes `shiftStartTime` once during app startup (outside Dexie `liveQuery`). */
+function latestClosedShiftAt(reports: ClosedShiftRecord[]): string | undefined {
+  let bestIso: string | undefined;
+  let bestMs = Number.NaN;
+  for (const report of reports) {
+    const ms = Date.parse(String(report?.closedAt || ''));
+    if (Number.isFinite(ms) && (!Number.isFinite(bestMs) || ms > bestMs)) {
+      bestMs = ms;
+      bestIso = String(report.closedAt);
+    }
+  }
+  return bestIso;
+}
+
+async function safeToArray<T>(table: { toArray: () => PromiseLike<T[]> } | undefined): Promise<T[]> {
+  try {
+    if (!table || typeof table.toArray !== 'function') return [];
+    return await table.toArray();
+  } catch {
+    return [];
+  }
+}
+
+/** Initializes `shiftStartTime` on startup only when prior shift history anchors it; never fabricates midnight over cloud state. */
 export async function ensureShiftStart(): Promise<string> {
   const stored = await db.settings.get(SHIFT_START);
   if (stored?.value) return String(stored.value);
-  const start = startOfTodayIso();
-  await db.settings.put({ key: SHIFT_START, value: start });
-  return start;
+  const closed = await getClosedShiftReports();
+  const anchored = latestClosedShiftAt(closed);
+  if (anchored) {
+    await db.settings.put({ key: SHIFT_START, value: anchored });
+    return anchored;
+  }
+  return startOfTodayIso();
 }
 
 /**
@@ -180,7 +235,13 @@ export async function ensureShiftStart(): Promise<string> {
 export async function getShiftStart(): Promise<string> {
   const stored = await db.settings.get(SHIFT_START);
   if (stored?.value) return String(stored.value);
-  return startOfTodayIso();
+  const closed = await getClosedShiftReports();
+  return latestClosedShiftAt(closed) ?? startOfTodayIso();
+}
+
+export async function getShiftOpenedBy(): Promise<string> {
+  const stored = await db.settings.get(SHIFT_OPENED_BY_KEY);
+  return typeof stored?.value === 'string' ? stored.value.trim() : '';
 }
 
 export async function getOpeningCash(): Promise<number> {
@@ -189,9 +250,21 @@ export async function getOpeningCash(): Promise<number> {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-export async function setOpeningCash(amount: number): Promise<number> {
+export async function setOpeningCash(amount: number, openedBy?: string): Promise<number> {
+  const wasSyncEnabled = isSyncEnabled();
   const value = Math.max(0, Number(amount) || 0);
   await db.settings.put({ key: OPENING_CASH, value: String(value) });
+  const existingStart = await db.settings.get(SHIFT_START);
+  if (!existingStart?.value) {
+    await db.settings.put({ key: SHIFT_START, value: await getShiftStart() });
+  }
+  const cleanOpener = openedBy?.trim();
+  if (cleanOpener) {
+    await db.settings.put({ key: SHIFT_OPENED_BY_KEY, value: cleanOpener });
+  }
+  const keys = [SHIFT_START, OPENING_CASH];
+  if (cleanOpener) keys.push(SHIFT_OPENED_BY_KEY);
+  await pushShiftSettingsSync(keys, wasSyncEnabled).catch(() => false);
   return value;
 }
 
@@ -312,24 +385,55 @@ export function getCurrentShiftSales(sales: Sale[], startedAt: string): Sale[] {
 }
 
 /**
- * Ends the shift: snapshots (locks) current ingredient costs onto the shift's sales,
- * stamps `shiftId` so every order remains permanently tied to this shift, stores a complete
- * permanent shift snapshot (never deleting sales or customers), then starts the next shift.
+ * Ends the shift: syncs latest cloud state first to avoid double-closing across devices,
+ * snapshots (locks) current ingredient costs onto the shift's sales, stamps `shiftId` so every
+ * order remains permanently tied to this shift, union-merges permanent shift archives, resets
+ * drawer opening cash, then flushes shift settings before individual sale updates.
  */
 export async function closeShift(
   user: string,
   blindInput?: BlindCloseInput,
   role?: string,
-): Promise<ClosedShiftRecord> {
-  const now = new Date().toISOString();
-  const [report, sales, inventory, recipes, existingReports, menu] = await Promise.all([
+  options?: CloseShiftOptions,
+): Promise<CloseShiftResult> {
+  const wasSyncEnabled = !options?.skipSync && isSyncEnabled();
+  if (wasSyncEnabled) {
+    await syncShiftState();
+  }
+
+  const [currentStart, existingReports] = await Promise.all([
+    getShiftStart(),
+    getClosedShiftReports(),
+  ]);
+
+  if (options?.expectedShiftStart) {
+    const curMs = Date.parse(currentStart);
+    const expMs = Date.parse(options.expectedShiftStart);
+    if (
+      currentStart !== options.expectedShiftStart &&
+      Number.isFinite(curMs) &&
+      Number.isFinite(expMs) &&
+      curMs > expMs
+    ) {
+      const latest = existingReports[0];
+      const msg = latest
+        ? `This shift was already closed by ${latest.closedBy} at ${new Date(latest.closedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Shift summary has been refreshed.`
+        : 'This shift was already closed on another device. Shift summary has been refreshed.';
+      throw new ShiftAlreadyClosedError(msg, latest);
+    }
+  }
+
+  const [report, sales, inventory, recipes, menu] = await Promise.all([
     buildShiftReport(),
     db.sales.toArray(),
     db.inventory.toArray(),
     db.recipes.toArray(),
-    getClosedShiftReports(),
-    Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
+    safeToArray<MenuItem>(db.menu),
   ]);
+
+  const parsedStartMs = Date.parse(report.startedAt);
+  const nowMs = Number.isFinite(parsedStartMs) ? Math.max(Date.now(), parsedStartMs + 1000) : Date.now();
+  const now = new Date(nowMs).toISOString();
 
   const shiftSales = getCurrentShiftSales(sales, report.startedAt);
   const inventoryById = new Map(inventory.map((item) => [item.id, item]));
@@ -343,9 +447,10 @@ export async function closeShift(
   const { variance } = computeDrawerVariance(report.expectedDrawerCash, countedCash);
 
   const record: ClosedShiftRecord = {
-    id: `SHIFT_${Date.now()}`,
+    id: `SHIFT_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
     startedAt: report.startedAt,
     closedAt: now,
+    ...(report.openedBy ? { openedBy: report.openedBy } : {}),
     closedBy: user,
     role,
     openingCash: roundTwo(report.openingCash),
@@ -375,7 +480,21 @@ export async function closeShift(
     uniqueCustomerCount,
   };
 
+  const mergedReports = mergeClosedShiftReports<ClosedShiftRecord>([record], existingReports);
+  const hadStockDeltas = Boolean(await db.settings.get(SHIFT_STOCK_DELTAS_KEY));
+  const updatedSaleIds: number[] = [];
+
   await db.transaction('rw', db.sales, db.settings, async () => {
+    await db.settings.put({
+      key: CLOSED_SHIFT_REPORTS_KEY,
+      value: JSON.stringify(mergedReports),
+    });
+    await db.settings.put({ key: SHIFT_START, value: now });
+    await db.settings.delete(OPENING_CASH);
+    await db.settings.delete(SHIFT_OPENED_BY_KEY);
+    if (hadStockDeltas) {
+      await clearShiftStockDeltas();
+    }
     for (const sale of shiftSales) {
       if (sale.id != null) {
         const patch: Partial<Sale> = { shiftId: record.id };
@@ -383,15 +502,9 @@ export async function closeShift(
           patch.lockedCost = computeSaleLiveCost(sale, recipes, inventoryById, menuById);
         }
         await db.sales.update(sale.id, patch);
+        updatedSaleIds.push(sale.id);
       }
     }
-    await db.settings.put({
-      key: CLOSED_SHIFT_REPORTS_KEY,
-      value: JSON.stringify([record, ...existingReports]),
-    });
-    await clearShiftStockDeltas();
-    await db.settings.put({ key: SHIFT_START, value: now });
-    await db.settings.delete(OPENING_CASH);
   });
 
   await logAudit(
@@ -399,12 +512,17 @@ export async function closeShift(
     `Shift closed by ${user}: counted ${countedCash}, expected ${roundTwo(report.expectedDrawerCash)}, variance ${variance >= 0 ? `+${variance}` : variance}`,
     user,
   );
+  if (!options?.skipSync) {
+    const syncedToCloud = await pushShiftCloseSync(updatedSaleIds, wasSyncEnabled);
+    return { ...record, syncedToCloud };
+  }
   return record;
 }
 
 export interface ShiftReport {
   startedAt: string;
   openingCash: number;
+  openedBy?: string;
   totalSales: number;
   orderCount: number;
   packingCharges: number;
@@ -432,19 +550,22 @@ export interface ShiftReport {
 }
 
 export async function buildShiftReport(): Promise<ShiftReport> {
-  const [startedAt, openingCash, sales, inventory, recipes, expenses, menu, categories] = await Promise.all([
+  const [startedAt, openingCash, storedOpenedBy, sales, inventory, recipes, expenses, menu, categories] = await Promise.all([
     getShiftStart(),
     getOpeningCash(),
+    getShiftOpenedBy(),
     db.sales.toArray(),
     db.inventory.toArray(),
     db.recipes.toArray(),
     db.expenses.toArray(),
-    Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
-    Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
+    safeToArray<MenuItem>(db.menu),
+    safeToArray<Category>(db.categories),
   ]);
 
   const from = new Date(startedAt).getTime();
   const shiftSales = getCurrentShiftSales(sales, startedAt);
+  const earliestSaleUser = shiftSales[shiftSales.length - 1]?.serverUser?.trim() || '';
+  const openedBy = storedOpenedBy || earliestSaleUser || '';
   const sum = (pick: (sale: Sale) => number) => shiftSales.reduce((total, sale) => total + pick(sale), 0);
 
   const totalSales = sum((s) => Math.max(0, (Number(s.total) || 0) - (Number(s.refundedAmount) || 0)));
@@ -506,6 +627,7 @@ export async function buildShiftReport(): Promise<ShiftReport> {
   return {
     startedAt,
     openingCash,
+    openedBy,
     totalSales,
     orderCount: shiftSales.length,
     packingCharges: sum((s) => Number(s.packingCharge) || 0),

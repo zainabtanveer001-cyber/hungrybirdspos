@@ -62,9 +62,10 @@ export interface SaleInput {
 /** Commits a sale, deducts recipe-linked stock, opens a delivery row and updates the CRM record. */
 export async function recordSale(input: SaleInput): Promise<number> {
   const { onlineOrderLocalId, ...saleInput } = input;
-  const [menuList, categoryList] = await Promise.all([
+  const [menuList, categoryList, shiftStartRow] = await Promise.all([
     Promise.resolve().then(() => db.menu.toArray()).catch(() => []),
     Promise.resolve().then(() => db.categories.toArray()).catch(() => []),
+    Promise.resolve().then(() => db.settings?.get?.('shiftStartTime')).catch(() => undefined),
   ]);
   const menuById = new Map(menuList.map((m) => [m.id, m]));
   const catNameById = new Map(categoryList.map((c) => [c.id, c.name]));
@@ -92,6 +93,13 @@ export async function recordSale(input: SaleInput): Promise<number> {
 
   let saleId = 0;
   const touchedStock = new Set<string>();
+  const nowMs = Date.now();
+  const shiftStartMs = shiftStartRow?.value ? Date.parse(String(shiftStartRow.value)) : Number.NaN;
+  const saleTimestamp =
+    Number.isFinite(shiftStartMs) && shiftStartMs > nowMs && shiftStartMs - nowMs <= 24 * 60 * 60 * 1000
+      ? new Date(shiftStartMs + 1000).toISOString()
+      : new Date(nowMs).toISOString();
+
   await db.transaction('rw', db.sales, db.inventory, db.recipes, db.deliveries, db.customers, async () => {
     const sale: Sale = {
       ...saleInput,
@@ -102,7 +110,7 @@ export async function recordSale(input: SaleInput): Promise<number> {
         0,
       ),
       totalChange: payments.reduce((sum, p) => sum + (p.change || 0), 0),
-      timestamp: new Date().toISOString(),
+      timestamp: saleTimestamp,
     };
     saleId = (await db.sales.add(sale)) as number;
     if (typeof db.sales.update === 'function') {

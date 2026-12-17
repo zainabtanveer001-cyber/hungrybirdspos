@@ -8,10 +8,19 @@ export function toneForAction(action: string): string {
   return 'bg-gray-50 text-gray-700 border-gray-200';
 }
 
+let lastAuditId = 0;
+
+/** Monotonic cross-device safe integer id so Firestore creates never collide on numeric primary keys. */
+export function nextAuditLogId(): number {
+  const candidate = Date.now() * 100 + Math.floor(Math.random() * 100);
+  lastAuditId = candidate > lastAuditId ? candidate : lastAuditId + 1;
+  return lastAuditId;
+}
+
 /** Port of app.js logAudit — never throws; a failed audit write must not block the action. */
 export async function logAudit(action: string, details: string, user: string, saleId?: number): Promise<void> {
   try {
-    await db.auditLogs.add({ timestamp: new Date().toISOString(), action, details, saleId, user });
+    await db.auditLogs.add({ id: nextAuditLogId(), timestamp: new Date().toISOString(), action, details, saleId, user });
   } catch (err) {
     console.warn('Audit log write failed:', err);
   }

@@ -7,6 +7,7 @@ import type { FilteredAnalyticsReport } from '../lib/analytics';
 import { defaultAnalyticsFilter } from '../lib/analyticsFilter';
 import type { AnalyticsTimeFilter } from '../lib/analyticsFilter';
 import { getClosedShiftReports, getShiftStart } from '../lib/shift';
+import { isSyncEnabled, syncShiftState } from '../lib/sync';
 import { datedFilename, downloadCsv } from '../lib/export';
 import { formatAmount } from '../lib/format';
 import { AnalyticsFilterBar } from './AnalyticsFilterBar';
@@ -31,6 +32,18 @@ export function SalesAnalyticsModal({
   const categories = useLive(() => db.categories.toArray(), []) ?? [];
   const closedShifts = useLive(() => getClosedShiftReports(), []) ?? [];
   const currentShiftStart = useLive(() => getShiftStart(), []) ?? '';
+  const [syncRevision, setSyncRevision] = useState(0);
+
+  useEffect(() => {
+    if (!isSyncEnabled()) return;
+    let active = true;
+    void syncShiftState().finally(() => {
+      if (active) setSyncRevision((v) => v + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -45,7 +58,7 @@ export function SalesAnalyticsModal({
     return () => {
       active = false;
     };
-  }, [filter, category]);
+  }, [filter, category, currentShiftStart, closedShifts.length, syncRevision]);
 
   const activeCategoryName = category
     ? categories.find((c) => c.id === category)?.name ??

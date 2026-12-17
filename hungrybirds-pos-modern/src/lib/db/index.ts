@@ -106,6 +106,12 @@ export class HungryBirdsDB extends Dexie {
       loyaltyRewards: '++id, pointsRequired, active',
     });
 
+    // Drops the unused secondary index on `settings.value` so large JSON settings
+    // (`sync.snapshot`, `closedShiftReports`, `sync.outbox`) never bloat LevelDB index keys or MANIFEST.
+    this.version(25).stores({
+      settings: 'key',
+    });
+
     // Timestamp hooks (port of app.js lines 302-325)
     // NB: 'creating' hooks must not return a value — Dexie treats the return
     // value as a primary-key override, which throws DataError on auto-increment tables.

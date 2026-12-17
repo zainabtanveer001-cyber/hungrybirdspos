@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ChevronRight, Search } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ChevronRight, RefreshCw, Search } from 'lucide-react';
 import { db } from '../lib/db';
 import {
   buildShiftReport,
@@ -7,8 +7,10 @@ import {
   computeDrawerVariance,
   getClosedShiftReports,
   getSalesForShift,
+  ShiftAlreadyClosedError,
 } from '../lib/shift';
 import type { ClosedShiftRecord } from '../lib/shift';
+import { isSyncEnabled, syncShiftState } from '../lib/sync';
 import { formatStockQty } from '../lib/inventory';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
@@ -41,6 +43,26 @@ export function ShiftSummaryModal({
   const [closing, setClosing] = useState(false);
   const [selectedShift, setSelectedShift] = useState<ClosedShiftRecord | null>(null);
   const [shiftSearch, setShiftSearch] = useState('');
+  const [syncingShift, setSyncingShift] = useState(false);
+  const cloudEnabled = isSyncEnabled();
+
+  async function refreshShiftData(manual = false) {
+    if (!isSyncEnabled()) return;
+    setSyncingShift(true);
+    try {
+      const res = await syncShiftState();
+      if (manual) {
+        notify(res.synced ? 'Shift summary synced from cloud.' : res.error || 'Could not sync latest shift data.');
+      }
+    } finally {
+      setSyncingShift(false);
+    }
+  }
+
+  useEffect(() => {
+    void refreshShiftData(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const canInspectHistory = !role || role === 'OWNER' || role === 'MANAGER';
   const shiftQuery = shiftSearch.trim().toLowerCase();
@@ -61,10 +83,23 @@ export function ShiftSummaryModal({
               note: closeNote.trim() || undefined,
             }
           : undefined;
-      await closeShift(username, blindInput, role);
-      notify('Shift closed. Set opening cash for the new shift.');
+      const closed = await closeShift(username, blindInput, role, {
+        expectedShiftStart: report?.startedAt,
+      });
+      notify(
+        closed.syncedToCloud !== false
+          ? 'Shift closed & synced. Set opening cash for the new shift.'
+          : 'Shift closed locally (offline). Will sync to other devices once online.',
+      );
       onClose();
       onClosed();
+    } catch (err) {
+      if (err instanceof ShiftAlreadyClosedError) {
+        setConfirmingClose(false);
+        notify(err.message);
+      } else {
+        notify(err instanceof Error ? err.message : 'Failed to close shift.');
+      }
     } finally {
       setClosing(false);
     }
@@ -129,7 +164,7 @@ export function ShiftSummaryModal({
                 onClick={() => void handleConfirmClose()}
                 className="flex-[2] h-10 rounded-[8px] bg-red-600 hover:bg-red-700 text-white text-xs font-semibold disabled:opacity-50 transition"
               >
-                {closing ? 'Closing shift…' : 'Confirm Close Shift'}
+                {closing ? 'Closing & syncing…' : 'Confirm Close Shift'}
               </button>
             </div>
           </div>
@@ -158,7 +193,21 @@ export function ShiftSummaryModal({
         ) : (
           <>
             <section className="p-3.5 rounded-2xl bg-[#f8fafd] border border-[#e0edff] text-xs text-[#526066] space-y-1">
-          <Row label="Opened by" value={username} />
+          <div className="flex items-center justify-between gap-2 pb-1 mb-1 border-b border-[#e0edff]">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-[#273238]">Current Shift</span>
+            {cloudEnabled && (
+              <button
+                type="button"
+                disabled={syncingShift}
+                onClick={() => void refreshShiftData(true)}
+                className="inline-flex items-center gap-1 px-2.5 min-h-7 rounded-[8px] border border-[#788991] bg-white hover:bg-[#eff6ff] hover:text-[#2941e0] text-[11px] font-semibold text-[#273238] disabled:opacity-50 transition"
+              >
+                <RefreshCw className={`w-3 h-3 ${syncingShift ? 'animate-spin' : ''}`} aria-hidden />
+                {syncingShift ? 'Syncing…' : 'Refresh'}
+              </button>
+            )}
+          </div>
+          <Row label="Opened by" value={report?.openedBy || 'Not recorded'} />
           <Row label="Shift start" value={new Date(report?.startedAt ?? fallbackTime).toLocaleString()} />
           <Row label="Opening cash" value={formatAmount(report?.openingCash ?? 0)} />
           <Row label="Cash from customers" value={formatAmount(report?.cashCollected ?? 0)} />

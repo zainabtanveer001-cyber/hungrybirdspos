@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Banknote, EyeOff, ShieldCheck } from 'lucide-react';
 import { formatAmount } from '../lib/format';
 import {
@@ -6,7 +6,9 @@ import {
   computeDenominationTotal,
   getShiftStart,
   PKR_DENOMINATIONS,
+  ShiftAlreadyClosedError,
 } from '../lib/shift';
+import { isSyncEnabled, syncShiftState } from '../lib/sync';
 import { useLive } from '../lib/useLive';
 import { Modal } from './Modal';
 import type { UserRole } from '../lib/db/types';
@@ -31,6 +33,12 @@ export function BlindCashModal({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [syncingShift, setSyncingShift] = useState(() => isSyncEnabled());
+
+  useEffect(() => {
+    if (!isSyncEnabled()) return;
+    void syncShiftState().finally(() => setSyncingShift(false));
+  }, []);
 
   const coinsNum = Math.max(0, Number(looseCoins) || 0);
   const denomTotal = useMemo(
@@ -78,7 +86,7 @@ export function BlindCashModal({
           )
         : undefined;
 
-      await closeShift(
+      const closed = await closeShift(
         username,
         {
           countedCash,
@@ -87,11 +95,20 @@ export function BlindCashModal({
           note: note.trim() || undefined,
         },
         role,
+        { expectedShiftStart: shiftStart || undefined },
       );
-      notify('Blind cash count submitted and shift closed.');
+      notify(
+        closed.syncedToCloud !== false
+          ? 'Blind cash count submitted, shift closed & synced.'
+          : 'Blind cash count submitted and saved offline. Will sync once online.',
+      );
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to close shift.');
+      const msg = err instanceof Error ? err.message : 'Failed to close shift.';
+      setError(msg);
+      if (err instanceof ShiftAlreadyClosedError) {
+        notify(msg);
+      }
       setConfirming(false);
     } finally {
       setBusy(false);
@@ -124,7 +141,7 @@ export function BlindCashModal({
                 onClick={() => void handleConfirmClose()}
                 className="flex-[2] h-10 rounded-[8px] bg-red-600 hover:bg-red-700 text-white text-xs font-semibold disabled:opacity-50 transition"
               >
-                {busy ? 'Submitting…' : 'Confirm Close Shift'}
+                {busy ? 'Closing & syncing…' : 'Confirm Close Shift'}
               </button>
             </div>
           </div>
@@ -170,6 +187,7 @@ export function BlindCashModal({
             <span>Shift started:</span>
             <strong className="text-[#000000] tabular-nums">
               {shiftStart ? new Date(shiftStart).toLocaleString() : 'Loading…'}
+              {syncingShift ? ' (Syncing…)' : ''}
             </strong>
           </div>
         </div>

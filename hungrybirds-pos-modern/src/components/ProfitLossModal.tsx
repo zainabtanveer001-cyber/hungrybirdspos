@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { getPnlForFilter } from '../lib/analytics';
 import { defaultAnalyticsFilter } from '../lib/analyticsFilter';
 import type { AnalyticsTimeFilter } from '../lib/analyticsFilter';
 import { getClosedShiftReports, getShiftStart } from '../lib/shift';
+import { isSyncEnabled, syncShiftState } from '../lib/sync';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { AnalyticsFilterBar } from './AnalyticsFilterBar';
@@ -21,6 +22,12 @@ export function ProfitLossModal({
   const closedShifts = useLive(() => getClosedShiftReports(), []) ?? [];
   const currentShiftStart = useLive(() => getShiftStart(), []) ?? '';
   const report = useLive(() => getPnlForFilter(filter), [filter]) ?? null;
+
+  useEffect(() => {
+    if (isSyncEnabled()) {
+      void syncShiftState();
+    }
+  }, []);
 
   const net = report?.net ?? 0;
 

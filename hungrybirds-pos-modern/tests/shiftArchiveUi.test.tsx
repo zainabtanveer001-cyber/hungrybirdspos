@@ -132,6 +132,19 @@ describe('Permanent Shift Archive, Shift Detail, Customers CRM & Sales History U
     expect(html).toContain('staff_15');
   });
 
+  it('displays actual shift opener in Opened by instead of viewer username', () => {
+    if (fixtures.shiftReport) {
+      fixtures.shiftReport.openedBy = 'cashier_ali';
+    }
+    const html = renderToStaticMarkup(
+      <ShiftSummaryModal username="owner" role="OWNER" onClose={NOOP} notify={NOOP} onClosed={NOOP} />,
+    ).replace(/\u00a0/g, ' ');
+
+    expect(html).toContain('Opened by:');
+    expect(html).toContain('cashier_ali');
+    expect(html).not.toContain('Opened by:</strong><strong class="tabular-nums text-[#000000]">owner');
+  });
+
   it('renders ClosedShiftDetailView tabs (Summary, Orders, Customers) and Export Shift CSV', () => {
     const shift = makeShift(1);
     const shiftSales = [makeSale(1), makeSale(2)];

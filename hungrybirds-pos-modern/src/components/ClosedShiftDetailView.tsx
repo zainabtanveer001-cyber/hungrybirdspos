@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronLeft, Download, Printer, Share2, Users } from 'lucide-react';
+import { ChevronLeft, Download, Printer, RefreshCw, Share2, Users } from 'lucide-react';
 import { logAudit } from '../lib/audit';
 import { formatWeightShort } from '../lib/cart';
 import { computeCategoryBreakdown } from '../lib/categoryAnalytics';
@@ -12,6 +12,7 @@ import { summarizeSalesPriceOverrides } from '../lib/priceOverride';
 import { getSaleSharePhone, printReceipt, shareReceipt } from '../lib/receipt';
 import { computeDrawerVariance } from '../lib/shift';
 import type { ClosedShiftRecord } from '../lib/shift';
+import { isSyncEnabled, syncFullHistory } from '../lib/sync';
 import type { Category, MenuItem, Sale } from '../lib/db/types';
 
 export function ClosedShiftDetailView({
@@ -32,6 +33,9 @@ export function ClosedShiftDetailView({
   notify: (message: string) => void;
 }) {
   const [tab, setTab] = useState<'summary' | 'orders' | 'customers'>('summary');
+  const [syncingMissing, setSyncingMissing] = useState(false);
+  const cloudEnabled = isSyncEnabled();
+  const hasMissingOrders = shiftOrders.length < shift.orderCount && cloudEnabled;
   const customers: ShiftCustomerRow[] = buildShiftCustomers(shiftOrders);
 
   const displayCustomersCount = shiftOrders.length > 0 ? customers.length : (shift.uniqueCustomerCount ?? 0);
@@ -57,6 +61,21 @@ export function ClosedShiftDetailView({
   const displayCategorySales = shift.categorySales ?? computeCategoryBreakdown(shiftOrders, menu, categories);
   const displayPriceOverrides = shift.priceOverrides ?? summarizeSalesPriceOverrides(shiftOrders);
   const varianceInfo = computeDrawerVariance(shift.expectedDrawerCash, shift.countedCash);
+
+  async function handleSyncMissingOrders() {
+    if (syncingMissing) return;
+    setSyncingMissing(true);
+    try {
+      const res = await syncFullHistory();
+      notify(
+        res.ok
+          ? `History synced (${res.salesPulled} orders updated).`
+          : 'Could not sync order history. Check your connection or quota.',
+      );
+    } finally {
+      setSyncingMissing(false);
+    }
+  }
 
   function exportShiftCsv() {
     const rows: (string | number)[][] = [
@@ -169,9 +188,27 @@ export function ClosedShiftDetailView({
         </div>
         <p className="tabular-nums">
           {new Date(shift.startedAt).toLocaleString()} → {new Date(shift.closedAt).toLocaleString()}
+          {shift.openedBy ? ` · Opened by ${shift.openedBy}` : ''}
         </p>
         {shift.note && <p className="italic text-[#273238]">Note: {shift.note}</p>}
       </div>
+
+      {hasMissingOrders && (
+        <div className="p-2.5 rounded-xl bg-[#eff6ff] border border-[#c7d9ff] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-[#273238] font-medium tabular-nums">
+            Showing {shiftOrders.length} of {shift.orderCount} archived orders stored on cloud.
+          </span>
+          <button
+            type="button"
+            disabled={syncingMissing}
+            onClick={() => void handleSyncMissingOrders()}
+            className="inline-flex items-center gap-1.5 px-3 min-h-8 rounded-[8px] bg-[#2941e0] hover:bg-[#1f35c4] text-white font-semibold disabled:opacity-50 transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingMissing ? 'animate-spin' : ''}`} aria-hidden />
+            {syncingMissing ? 'Syncing…' : 'Sync missing orders'}
+          </button>
+        </div>
+      )}
 
       <div role="group" aria-label="Shift detail view sections" className="grid grid-cols-3 gap-1.5 bg-[#eff6ff] p-1 rounded-[10px] border border-[#e0edff]">
         {([
@@ -265,7 +302,20 @@ export function ClosedShiftDetailView({
       {tab === 'orders' && (
         <div className="space-y-2 max-h-[50vh] overflow-y-auto custom-scrollbar pr-1">
           {shiftOrders.length === 0 ? (
-            <p className="text-xs text-[#616f75] text-center py-8">No saved orders found for this shift.</p>
+            <div className="text-xs text-[#616f75] text-center py-8 space-y-2">
+              <p>No saved orders found for this shift.</p>
+              {cloudEnabled && shift.orderCount > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingMissing}
+                  onClick={() => void handleSyncMissingOrders()}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-8 rounded-[8px] bg-[#2941e0] hover:bg-[#1f35c4] text-white font-semibold disabled:opacity-50 transition"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingMissing ? 'animate-spin' : ''}`} aria-hidden />
+                  {syncingMissing ? 'Syncing…' : 'Sync missing orders'}
+                </button>
+              )}
+            </div>
           ) : (
             shiftOrders.map((sale) => {
               const custName = sale.deliveryInfo?.name || sale.customer?.name || '';
