@@ -2,6 +2,9 @@
 
 All notable changes to this project are documented here.
 
+## [2026-12-19] Live Sales Cross-Device Sync Fixes (BUG-028)
+- **Live Sales Manifest Persistence, Server Clock Sync & Faster Polling (`src/lib/sync.ts`, `src/lib/backup.ts`, `tests/shiftCrossDeviceSync.test.ts`):** Persisted pending `sync_versions_v1` bumps in `sync.dirtyCollections` (protected in backup imports), sped up `sales`/`tableOrders` manifest flush to `250ms` + flushed on `visibilitychange` (`hidden`), synced `serverClockOffsetMs` from Firestore `Date` headers/`:runQuery` `readTime`/write `updateTime` to prevent clock-skew-missed sales, sped up 1-read manifest polling to `10s` active / `30s` idle (keeping `onlineOrders` cadence at `30s` / `120s`), and wired `computeShiftSalesFloorIso()` + `voided`/`refundedAmount` mismatch checks into manual `SyncBadge` refreshes.
+
 ## [2026-12-18] Self-Healing Stranded Shift Closes & Legacy `shiftId` Reconciliation (BUG-027)
 - **Self-Healing Pre-Outbox Shift Drift & `shiftId` Backfill (`src/lib/sync.ts`, `tests/shiftCrossDeviceSync.test.ts`):** Added `reconcilePulledShiftSettings()` and `SyncOptions.reconcileShift` (run once on returning-device boot) so local shift closes created before `BUG-025` (empty `sync.outbox` with stale `sync.snapshot` timestamps matching cloud) automatically push union-merged `closedShiftReports`, updated `shiftStartTime`, and reset opening cash up to Firestore, heal stale/corrupt devices down to newer cloud shift windows without clobbering overnight shifts, and backfill missing `shiftId` onto previously pulled sales during `syncShiftState()`.
 

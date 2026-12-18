@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — BUG-027 (Self-Healing Pre-Outbox Shift Drift & Legacy `shiftId` Sync Reconciliation)
+- **Current Phase:** Phase 3 Complete — BUG-028 (Live Sales Cross-Device Sync Reliability, Server Clock Alignment & Faster Manifest Polling)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-18
 
@@ -216,10 +216,15 @@
   - Added `reconcilePulledShiftSettings()` inside `pullCollection('tableOrders')` so pre-`BUG-025` stranded local shift closes (empty `sync.outbox` while `sync.snapshot.tableOrders` still matched old Firestore `updateTime`s) automatically union-merge and push `closedShiftReports`, `shiftStartTime`, and opening-cash resets/updates to cloud while protecting pushed `updateTime`s in `protectedIds` and leaving stale local snapshots healed against newer cloud shifts without overwriting active overnight shifts.
   - Added `SyncOptions.reconcileShift` invoked once on returning-device startup (`startSync()`), keeping regular 20s/120s idle polls at a single manifest read, and added missing-`shiftId` backfill for previously synced Dec 17 sales during `syncShiftState()`.
   - Added 2 regression tests in `tests/shiftCrossDeviceSync.test.ts`.
+- **BUG-028 — Live Sales Cross-Device Sync Reliability (`src/lib/sync.ts`, `src/lib/backup.ts`, `tests/shiftCrossDeviceSync.test.ts`):**
+  - Persisted pending `tableOrders/sync_versions_v1` bumps in `db.settings` (`sync.dirtyCollections`, protected in `backup.ts`), flushed `sales`/`tableOrders` manifest bumps after `250ms` (instead of `2s`), and flushed immediately with `keepalive: true` on `visibilitychange` (`document.hidden === true`) so mobile app switches, screen locks, WhatsApp bill sharing, and reloads never strand a sale without bumping `c_sales.<deviceId>`.
+  - Captured Google/Firestore server UTC time (`serverClockOffsetMs` from HTTP `Date` headers, `:runQuery` `readTime`, and write `updateTime`), aligned `pushSale()` `updatedAt` to `serverNowMs()` (plus `createdAt`/`shiftStartTime` guards), and clamped future-skewed `sales` watermarks down to `serverNowMs() - 10m` so slow- or fast-clock devices never silently miss live sales.
+  - Tightened 1-read manifest polling from `20s / 120s` to `10s / 30s` (keeping `onlineOrders` polling at `30s / 120s`), and shared `computeShiftSalesFloorIso()` with manual `SyncBadge` refresh while also reconciling mismatched `voided` / `refundedAmount` fields.
+  - Added 3 regression tests in `tests/shiftCrossDeviceSync.test.ts`.
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **60 passed (60)** test files, **312 passed (312)** tests (`22.77s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `2.21s`).
+- `cd hungrybirds-pos-modern && npm test` → **60 passed (60)** test files, **315 passed (315)** tests (`33.79s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `32.13s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `168` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
