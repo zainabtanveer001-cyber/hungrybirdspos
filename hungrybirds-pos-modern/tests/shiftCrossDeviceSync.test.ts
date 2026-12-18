@@ -1093,4 +1093,310 @@ describe('BUG-025 cross-device & cross-account shift summary and closing sync', 
       cloud.requests.some((r) => (r.method === 'PATCH' || r.method === 'DELETE') && r.path.includes('setting_')),
     ).toBe(false);
   });
+
+  it('BUG-028: persists pending sync.dirtyCollections across reload and flushes manifest on mobile visibilitychange hidden', async () => {
+    const cloud = createMockCloud();
+    vi.stubGlobal('fetch', cloud.fetchMock);
+
+    // Device A pushed a sale (cloudId assigned) but tab reloaded before sync_versions_v1 updated
+    const deviceA = createDeviceStore();
+    deviceA.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_moba1001' });
+    deviceA.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-18T10:00:00.000Z' });
+    deviceA.settings.set('sync.dirtyCollections', {
+      key: 'sync.dirtyCollections',
+      value: JSON.stringify(['sales']),
+    });
+    cloud.collections.sales.set('CLOUD_LOST_MANIFEST', {
+      name: 'projects/test-proj/databases/(default)/documents/sales/CLOUD_LOST_MANIFEST',
+      fields: encodeFields({
+        localId: 10,
+        orderNumber: 'HBR-10',
+        orderType: 'TAKEAWAY',
+        serverUser: 'cashier_a',
+        items: [{ id: 'm1', menuItemId: 'm1', name: 'Karahi', price: 1450, qty: 1 }],
+        subtotal: 1450,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        total: 1450,
+        payments: [{ method: 'Cash', amount: 1450 }],
+        totalReceived: 1450,
+        totalChange: 0,
+        createdAt: '2026-12-18T10:05:00.000Z',
+        updatedAt: '2026-12-18T10:05:00.000Z',
+      }),
+      updateTime: '2026-12-18T10:05:01.000Z',
+    });
+
+    // Device B already synced before that sale
+    const deviceB = createDeviceStore();
+    deviceB.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_lapb1001' });
+    deviceB.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-18T10:00:00.000Z' });
+    deviceB.settings.set('sync.snapshot', {
+      key: 'sync.snapshot',
+      value: JSON.stringify({ sales: {}, tableOrders: {} }),
+    });
+    deviceB.settings.set('sync.watermarks', {
+      key: 'sync.watermarks',
+      value: JSON.stringify({ sales: '2026-12-18T10:00:00.000Z' }),
+    });
+    deviceB.settings.set('sync.versions', {
+      key: 'sync.versions',
+      value: JSON.stringify({ sales: {} }),
+    });
+
+    // Device A runs poll after reload -> flushes persisted sync.dirtyCollections to sync_versions_v1!
+    const ctxA = await loadDeviceContext(deviceA, true);
+    await ctxA.sync.syncNow({ mode: 'poll' });
+    expect(deviceA.settings.has('sync.dirtyCollections')).toBe(false);
+    const manifestFields = decodeFields(cloud.collections.tableOrders.get('sync_versions_v1')!.fields);
+    expect(manifestFields.c_sales?.d_moba1001).toBeTruthy();
+
+    // Device B polls -> receives the sale automatically and Shift Summary reflects Rs 1,450!
+    const ctxB = await loadDeviceContext(deviceB, true);
+    await ctxB.sync.syncNow({ mode: 'poll' });
+    const reportB = await ctxB.shift.buildShiftReport();
+    expect(reportB.orderCount).toBe(1);
+    expect(reportB.totalSales).toBe(1450);
+
+    // Also verify mobile visibilitychange(hidden) flushes manifest immediately before debounce timer
+    vi.useFakeTimers();
+    const listeners = new Map<string, () => void>();
+    const docMock = {
+      hidden: false,
+      addEventListener: vi.fn((event: string, fn: () => void) => listeners.set(event, fn)),
+      removeEventListener: vi.fn(),
+    };
+    const winMock = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal('document', docMock);
+    vi.stubGlobal('window', winMock);
+
+    const prevStamp = decodeFields(cloud.collections.tableOrders.get('sync_versions_v1')!.fields).c_sales.d_moba1001;
+    // Mark deviceA as returning so startSync runs an initial poll and settles before recordSale
+    deviceA.settings.set('sync.snapshot', {
+      key: 'sync.snapshot',
+      value: JSON.stringify({ sales: {}, tableOrders: {} }),
+    });
+    deviceA.settings.set('sync.versions', {
+      key: 'sync.versions',
+      value: JSON.stringify({ sales: { d_moba1001: prevStamp } }),
+    });
+    const ctxA2 = await loadDeviceContext(deviceA, true);
+    ctxA2.sync.startSync();
+    await vi.advanceTimersByTimeAsync(50);
+
+    const sale2Id = await ctxA2.sales.recordSale({
+      items: [{ id: 'm2', menuItemId: 'm2', name: 'Burger', price: 650, qty: 1 }],
+      orderType: 'DINE_IN',
+      serverUser: 'cashier_a',
+      subtotal: 650,
+      discountPercent: 0,
+      discountAmount: 0,
+      deliveryCharge: 0,
+      packingCharge: 0,
+      taxPercent: 0,
+      taxAmount: 0,
+      otherCharge: 0,
+      total: 650,
+      payments: [{ method: 'Cash', amount: 650 }],
+    });
+    expect(sale2Id).toBeGreaterThan(0);
+    // Let pushSale complete POST /sales while still inside 250ms manifest debounce
+    await vi.advanceTimersByTimeAsync(20);
+    expect(deviceA.settings.has('sync.dirtyCollections')).toBe(true);
+
+    // Switch app on mobile -> visibilitychange with hidden=true flushes sync_versions_v1 with keepalive!
+    docMock.hidden = true;
+    listeners.get('visibilitychange')?.();
+    await vi.advanceTimersByTimeAsync(20);
+    const nextStamp = decodeFields(cloud.collections.tableOrders.get('sync_versions_v1')!.fields).c_sales.d_moba1001;
+    expect(nextStamp).not.toBe(prevStamp);
+    expect(deviceA.settings.has('sync.dirtyCollections')).toBe(false);
+    ctxA2.sync.stopSync();
+  });
+
+  it('BUG-028: syncs server clock from Firestore Date header / readTime so skewed devices never miss live sales', async () => {
+    vi.useFakeTimers();
+    const serverIso = '2026-12-18T21:30:00.000Z';
+    const cloud = createMockCloud();
+    const clockFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const res = await cloud.fetchMock(input, init);
+      const headers = new Headers(res.headers);
+      headers.set('Date', 'Fri, 18 Dec 2026 21:30:00 GMT');
+      const rawText = await res.text();
+      // Keep mock :runQuery readTime and updateTime consistent with Google server UTC clock
+      const syncedText = rawText
+        .replace(/"readTime":"2026-12-18T10:[^"]+"/g, `"readTime":"${serverIso}"`)
+        .replace(/"updateTime":"2026-12-18T10:[^"]+"/g, `"updateTime":"${serverIso}"`);
+      return new Response(syncedText, { status: res.status, headers });
+    });
+    vi.stubGlobal('fetch', clockFetch);
+
+    // Device A clock is 30 min slow (21:00Z while server is 21:30Z)
+    vi.setSystemTime(new Date('2026-12-18T21:00:00.000Z'));
+    const deviceA = createDeviceStore();
+    deviceA.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_slowa001' });
+    deviceA.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-18T18:00:00.000Z' });
+    const ctxA = await loadDeviceContext(deviceA, true);
+    await ctxA.sync.syncNow({ mode: 'poll' }); // learns server clock offset (+30m) from Date header
+
+    await ctxA.sales.recordSale({
+      items: [{ id: 'm1', menuItemId: 'm1', name: 'Platter', price: 2500, qty: 1 }],
+      orderType: 'DINE_IN',
+      serverUser: 'cashier_slow',
+      subtotal: 2500,
+      discountPercent: 0,
+      discountAmount: 0,
+      deliveryCharge: 0,
+      packingCharge: 0,
+      taxPercent: 0,
+      taxAmount: 0,
+      otherCharge: 0,
+      total: 2500,
+      payments: [{ method: 'Cash', amount: 2500 }],
+    });
+    await ctxA.sync.flushPendingSyncBeforeLogout(1000);
+
+    const cloudSale = [...cloud.collections.sales.values()][0];
+    expect(String(decodeValue(cloudSale.fields.updatedAt)) >= serverIso).toBe(true);
+
+    // Device B has a future-skewed watermark (22:00Z, 30 min ahead of server) -> still pulls the 21:30Z live sale!
+    vi.setSystemTime(new Date('2026-12-18T21:30:00.000Z'));
+    const deviceB = createDeviceStore();
+    deviceB.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_fastb001' });
+    deviceB.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-18T18:00:00.000Z' });
+    deviceB.settings.set('sync.snapshot', {
+      key: 'sync.snapshot',
+      value: JSON.stringify({ sales: {}, tableOrders: {} }),
+    });
+    deviceB.settings.set('sync.watermarks', {
+      key: 'sync.watermarks',
+      value: JSON.stringify({ sales: '2026-12-18T22:00:00.000Z' }),
+    });
+    deviceB.settings.set('sync.versions', {
+      key: 'sync.versions',
+      value: JSON.stringify({ sales: {} }),
+    });
+
+    const ctxB = await loadDeviceContext(deviceB, true);
+    await ctxB.sync.syncNow({ mode: 'poll' });
+    const reportB = await ctxB.shift.buildShiftReport();
+    expect(reportB.orderCount).toBe(1);
+    expect(reportB.totalSales).toBe(2500);
+  });
+
+  it('BUG-028: manual Sync button reconciles missed shift sales and stale voided/refundedAmount state despite matching snapshot', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-18T22:00:00.000Z'));
+    const cloud = createMockCloud();
+    vi.stubGlobal('fetch', cloud.fetchMock);
+
+    cloud.collections.sales.set('CLOUD_MISSED', {
+      name: 'projects/test-proj/databases/(default)/documents/sales/CLOUD_MISSED',
+      fields: encodeFields({
+        localId: 501,
+        orderNumber: 'HBR-501',
+        orderType: 'DELIVERY',
+        serverUser: 'rehan919',
+        items: [{ id: 'm1', menuItemId: 'm1', name: 'Deal 2', price: 1800, qty: 1 }],
+        subtotal: 1800,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        total: 1800,
+        payments: [{ method: 'Cash', amount: 1800 }],
+        totalReceived: 1800,
+        totalChange: 0,
+        createdAt: '2026-12-18T19:00:00.000Z',
+        updatedAt: '2026-12-18T19:00:00.000Z',
+      }),
+      updateTime: '2026-12-18T19:00:01.000Z',
+    });
+    cloud.collections.sales.set('CLOUD_VOIDED_MISMATCH', {
+      name: 'projects/test-proj/databases/(default)/documents/sales/CLOUD_VOIDED_MISMATCH',
+      fields: encodeFields({
+        localId: 502,
+        orderNumber: 'HBR-502',
+        orderType: 'TAKEAWAY',
+        serverUser: 'rehan919',
+        items: [{ id: 'm2', menuItemId: 'm2', name: 'Fries', price: 500, qty: 1 }],
+        subtotal: 500,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        total: 500,
+        voided: true,
+        voidReason: 'VOIDED',
+        payments: [{ method: 'Cash', amount: 500 }],
+        totalReceived: 500,
+        totalChange: 0,
+        createdAt: '2026-12-18T19:10:00.000Z',
+        updatedAt: '2026-12-18T19:15:00.000Z',
+      }),
+      updateTime: '2026-12-18T19:15:01.000Z',
+    });
+
+    const deviceB = createDeviceStore();
+    deviceB.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_manualb1' });
+    deviceB.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-18T18:00:00.000Z' });
+    deviceB.settings.set('sync.watermarks', {
+      key: 'sync.watermarks',
+      value: JSON.stringify({ sales: '2026-12-18T21:55:00.000Z' }),
+    });
+    deviceB.settings.set('sync.snapshot', {
+      key: 'sync.snapshot',
+      value: JSON.stringify({
+        tableOrders: {},
+        sales: {
+          CLOUD_VOIDED_MISMATCH: '2026-12-18T19:15:01.000Z',
+        },
+      }),
+    });
+    deviceB.sales.set(1, {
+      id: 1,
+      cloudId: 'CLOUD_VOIDED_MISMATCH',
+      localId: 502,
+      orderNumber: 'HBR-502',
+      timestamp: '2026-12-18T19:10:00.000Z',
+      orderType: 'TAKEAWAY',
+      serverUser: 'rehan919',
+      items: [{ id: 'm2', menuItemId: 'm2', name: 'Fries', price: 500, qty: 1 }],
+      subtotal: 500,
+      discountPercent: 0,
+      discountAmount: 0,
+      deliveryCharge: 0,
+      packingCharge: 0,
+      taxPercent: 0,
+      taxAmount: 0,
+      otherCharge: 0,
+      total: 500,
+      voided: false,
+      payments: [{ method: 'Cash', amount: 500 }],
+      totalReceived: 500,
+      totalChange: 0,
+    });
+
+    const ctxB = await loadDeviceContext(deviceB, true);
+    await ctxB.sync.syncNow({ mode: 'poll', manual: true });
+
+    const reportB = await ctxB.shift.buildShiftReport();
+    expect(reportB.orderCount).toBe(1);
+    expect(reportB.totalSales).toBe(1800);
+    expect(deviceB.sales.get(1)?.voided).toBe(true);
+  });
 });

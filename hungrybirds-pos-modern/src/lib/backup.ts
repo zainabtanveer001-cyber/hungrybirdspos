@@ -18,6 +18,7 @@ export const PROTECTED_SETTING_KEYS = new Set([
   'sync.watermarks',
   'sync.deviceId',
   'sync.localVoids',
+  'sync.dirtyCollections',
   'googleContacts.syncState',
 ]);
 

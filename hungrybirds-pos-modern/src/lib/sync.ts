@@ -38,6 +38,8 @@ const VERSIONS_KEY = 'sync.versions';
 const WATERMARKS_KEY = 'sync.watermarks';
 const DEVICE_ID_KEY = 'sync.deviceId';
 const LOCAL_VOIDS_KEY = 'sync.localVoids';
+const DIRTY_COLLECTIONS_KEY = 'sync.dirtyCollections';
+const VOID_DIRTY_SENTINEL = '__voids__';
 const CATEGORIES_INITIALIZED_KEY = 'categoriesInitialized';
 const SETTING_PREFIX = 'setting_';
 const SYNC_VERSIONS_DOC_ID = 'sync_versions_v1';
@@ -45,13 +47,16 @@ const SYNC_VERSIONS_DOC_ID = 'sync_versions_v1';
 const LEADER_KEY = 'hb.syncLeader';
 const LEADER_TTL_MS = 25_000;
 
-const ACTIVE_POLL_MS = 20_000;
-const IDLE_POLL_MS = 120_000;
+const ACTIVE_POLL_MS = 10_000;
+const IDLE_POLL_MS = 30_000;
 const IDLE_AFTER_MS = 2 * 60_000;
 const ONLINE_ORDERS_MIN_INTERVAL_MS = 30_000;
 const IDLE_ONLINE_ORDERS_MIN_INTERVAL_MS = 120_000;
-const WAKE_MIN_INTERVAL_MS = 10_000;
+const WAKE_MIN_INTERVAL_MS = 5_000;
+const FAST_MANIFEST_DEBOUNCE_MS = 250;
 const MANIFEST_DEBOUNCE_MS = 2_000;
+const FAST_MANIFEST_COLLECTIONS = new Set(['sales', 'tableOrders']);
+const SERVER_CLOCK_SKEW_TOLERANCE_MS = 5 * 60_000;
 const INCREMENTAL_OVERLAP_MS = 10 * 60_000;
 const PULL_CONCURRENCY = 3;
 const OUTBOX_CONCURRENCY = 2;
@@ -176,6 +181,25 @@ const listeners = new Set<() => void>();
 let rateLimitUntil = 0;
 let rateLimitStreak = 0;
 let lastRateLimitAt = 0;
+let serverClockOffsetMs = 0;
+let serverClockSeen = false;
+
+function recordServerClockFromIso(iso: unknown): void {
+  if (typeof iso !== 'string' || !iso) return;
+  const serverMs = Date.parse(iso);
+  if (!Number.isFinite(serverMs)) return;
+  serverClockOffsetMs = serverMs - Date.now();
+  serverClockSeen = true;
+}
+
+function recordServerClock(res: Response): void {
+  const header = res.headers?.get?.('Date') ?? res.headers?.get?.('date');
+  if (header) recordServerClockFromIso(header);
+}
+
+function serverNowMs(): number {
+  return Date.now() + (serverClockSeen ? serverClockOffsetMs : 0);
+}
 
 export function isRateLimited(): boolean {
   return Date.now() < rateLimitUntil;
@@ -330,6 +354,7 @@ async function rest(
       ...(opts?.keepalive ? { keepalive: true } : {}),
       signal: AbortSignal.timeout(12_000),
     });
+    recordServerClock(res);
     if (res.status === 404 && opts?.allowNotFound) {
       rateLimitStreak = 0;
       rateLimitUntil = 0;
@@ -590,19 +615,70 @@ let versionSeq = 0;
 let lastActivityAt = Date.now();
 const pendingDirtyCollections = new Set<string>();
 let pendingVoidManifestFlush = false;
+let dirtyCollectionsLoaded = false;
+let dirtyPersistChain: Promise<void> = Promise.resolve();
 let manifestTimer: ReturnType<typeof setTimeout> | null = null;
+let manifestTimerDelayMs = 0;
 let manifestInFlight: Promise<void> | null = null;
 const appliedVoidIds = new Set<string>();
+
+async function loadPendingDirty(): Promise<void> {
+  if (dirtyCollectionsLoaded) return;
+  dirtyCollectionsLoaded = true;
+  if (typeof db.settings?.get !== 'function') return;
+  const row = await db.settings.get(DIRTY_COLLECTIONS_KEY).catch(() => undefined);
+  if (!row?.value) return;
+  try {
+    const parsed = JSON.parse(String(row.value));
+    if (!Array.isArray(parsed)) return;
+    for (const item of parsed) {
+      if (item === VOID_DIRTY_SENTINEL) pendingVoidManifestFlush = true;
+      else if (typeof item === 'string' && item) pendingDirtyCollections.add(item);
+    }
+  } catch {
+    // Ignore malformed persisted dirty list.
+  }
+}
+
+function persistPendingDirty(): Promise<void> {
+  dirtyPersistChain = dirtyPersistChain
+    .catch(() => undefined)
+    .then(async () => {
+      if (typeof db.settings?.put !== 'function') return;
+      const items = [...pendingDirtyCollections];
+      if (pendingVoidManifestFlush) items.push(VOID_DIRTY_SENTINEL);
+      if (items.length === 0) {
+        if (typeof db.settings.delete === 'function') {
+          await db.settings.delete(DIRTY_COLLECTIONS_KEY).catch(() => {});
+        } else {
+          await db.settings.put({ key: DIRTY_COLLECTIONS_KEY, value: '[]' }).catch(() => {});
+        }
+        return;
+      }
+      await db.settings.put({ key: DIRTY_COLLECTIONS_KEY, value: JSON.stringify(items) }).catch(() => {});
+    });
+  return dirtyPersistChain;
+}
 
 function markCollectionDirty(collection: string): void {
   pendingDirtyCollections.add(collection);
   lastActivityAt = Date.now();
+  void persistPendingDirty();
   if (!isSyncEnabled()) return;
+  const desiredDelay = FAST_MANIFEST_COLLECTIONS.has(collection)
+    ? FAST_MANIFEST_DEBOUNCE_MS
+    : MANIFEST_DEBOUNCE_MS;
+  if (manifestTimer && desiredDelay < manifestTimerDelayMs) {
+    clearTimeout(manifestTimer);
+    manifestTimer = null;
+  }
   if (!manifestTimer) {
+    manifestTimerDelayMs = desiredDelay;
     manifestTimer = setTimeout(() => {
       manifestTimer = null;
+      manifestTimerDelayMs = 0;
       void flushVersionManifest();
-    }, MANIFEST_DEBOUNCE_MS);
+    }, desiredDelay);
   }
 }
 
@@ -610,7 +686,9 @@ async function runFlushVersionManifest(opts?: { keepalive?: boolean }): Promise<
   if (manifestTimer) {
     clearTimeout(manifestTimer);
     manifestTimer = null;
+    manifestTimerDelayMs = 0;
   }
+  await loadPendingDirty();
   if ((pendingDirtyCollections.size === 0 && !pendingVoidManifestFlush) || !isSyncEnabled() || isRateLimited()) {
     return;
   }
@@ -648,6 +726,7 @@ async function runFlushVersionManifest(opts?: { keepalive?: boolean }): Promise<
     for (const col of dirty) pendingDirtyCollections.add(col);
     if (includeVoids) pendingVoidManifestFlush = true;
   }
+  await persistPendingDirty();
 }
 
 /** Publishes pending per-collection device version stamps to `tableOrders/sync_versions_v1`. */
@@ -749,6 +828,7 @@ async function runStructuredQuery(structuredQuery: Record<string, unknown>): Pro
   const res = await rest('POST', `${base}:runQuery?key=${config.apiKey}`, { structuredQuery });
   if (res === null) return null;
   if (!Array.isArray(res)) return null;
+  recordServerClockFromIso(res.find((row: any) => typeof row?.readTime === 'string')?.readTime);
   return res.map((row: any) => row?.document).filter(Boolean);
 }
 
@@ -1245,6 +1325,17 @@ async function pullIncrementalCollection(
 
   if (preWatermark && preSnap !== undefined) {
     let sinceIso = computeWatermarkQueryFloor(preWatermark, INCREMENTAL_OVERLAP_MS);
+    if (collection === 'sales' && serverClockSeen) {
+      const serverMs = serverNowMs();
+      const wmMs = Date.parse(preWatermark);
+      if (Number.isFinite(wmMs) && wmMs > serverMs + SERVER_CLOCK_SKEW_TOLERANCE_MS) {
+        const serverFloorIso = computeWatermarkQueryFloor(
+          new Date(serverMs).toISOString(),
+          INCREMENTAL_OVERLAP_MS,
+        );
+        if (serverFloorIso < sinceIso) sinceIso = serverFloorIso;
+      }
+    }
     if (floorOverrideIso) {
       const floorMs = Date.parse(floorOverrideIso);
       const sinceMs = Date.parse(sinceIso);
@@ -1283,10 +1374,14 @@ async function pullIncrementalCollection(
         const id = documentId(doc.name);
         if (changedSet.has(id) || protectedIds.has(id) || !doc?.fields) continue;
         const remoteShiftId = decodeValue(doc.fields.shiftId);
+        const remoteVoided = decodeValue(doc.fields.voided);
+        const remoteRefunded = decodeValue(doc.fields.refundedAmount);
         const existing = await db.sales.where('cloudId').equals(id).first();
         if (
           !existing ||
-          (typeof remoteShiftId === 'string' && remoteShiftId.trim() && existing.shiftId !== remoteShiftId.trim())
+          (typeof remoteShiftId === 'string' && remoteShiftId.trim() && existing.shiftId !== remoteShiftId.trim()) ||
+          (remoteVoided !== undefined && Boolean(remoteVoided) !== Boolean(existing.voided)) ||
+          (remoteRefunded !== undefined && Number(remoteRefunded || 0) !== Number(existing.refundedAmount || 0))
         ) {
           changedSet.add(id);
         }
@@ -1842,6 +1937,7 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
     let hadError = outboxResult.hadError;
     if (isRateLimited()) return false;
 
+    await loadPendingDirty();
     if (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush) {
       await flushVersionManifest();
     }
@@ -1860,6 +1956,9 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
     const voidsRemoved = await applyVoidedSales(manifest.voidedSaleIds);
     let changed = voidsRemoved;
     let watermarksChanged = false;
+    const salesFloorIso =
+      opts.salesFloorIso ??
+      (opts.manual && opts.mode === 'poll' ? await computeShiftSalesFloorIso() : undefined);
 
     let collectionsToPull: string[];
     const pullTier2 = opts.includeTier2 || !tier2Initialized || outboxResult.flushedTier2;
@@ -1898,7 +1997,7 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
           outcome = res.outcome;
           if (res.watermarkUpdated) watermarksChanged = true;
         } else if (collection === 'sales') {
-          const res = await pullIncrementalCollection('sales', 'updatedAt', snap, watermarks, opts.salesFloorIso);
+          const res = await pullIncrementalCollection('sales', 'updatedAt', snap, watermarks, salesFloorIso);
           outcome = res.outcome;
           if (res.watermarkUpdated) watermarksChanged = true;
         } else if (collection === 'auditLogs') {
@@ -1973,6 +2072,23 @@ export function syncNow(options: boolean | SyncOptions = true): Promise<boolean>
   return currentRun;
 }
 
+async function computeShiftSalesFloorIso(): Promise<string | undefined> {
+  const [startRow, closedRow] = await Promise.all([
+    db.settings.get('shiftStartTime'),
+    db.settings.get('closedShiftReports'),
+  ]);
+  const closedList = parseClosedShiftReportsRaw(closedRow?.value);
+  const candidateMsList = [
+    startRow?.value ? Date.parse(String(startRow.value)) : Number.NaN,
+    closedList[0]?.startedAt ? Date.parse(String(closedList[0].startedAt)) : Number.NaN,
+  ].filter((ms) => Number.isFinite(ms));
+
+  if (candidateMsList.length === 0) return undefined;
+  const minCandidate = Math.min(...candidateMsList) - INCREMENTAL_OVERLAP_MS;
+  const minAllowed = serverNowMs() - 48 * 60 * 60 * 1000;
+  return new Date(Math.max(minAllowed, minCandidate)).toISOString();
+}
+
 let shiftSyncInFlight: Promise<{ synced: boolean; error?: string }> | null = null;
 
 /** Pulls latest shift settings FIRST, then fresh active/closed-shift sales, expenses & stock. */
@@ -1985,22 +2101,7 @@ export function syncShiftState(): Promise<{ synced: boolean; error?: string }> {
     await syncNow({ collections: ['tableOrders'], manual: true });
     if (isRateLimited()) return { synced: false, error: status.error };
 
-    const [startRow, closedRow] = await Promise.all([
-      db.settings.get('shiftStartTime'),
-      db.settings.get('closedShiftReports'),
-    ]);
-    const closedList = parseClosedShiftReportsRaw(closedRow?.value);
-    const candidateMsList = [
-      startRow?.value ? Date.parse(String(startRow.value)) : Number.NaN,
-      closedList[0]?.startedAt ? Date.parse(String(closedList[0].startedAt)) : Number.NaN,
-    ].filter((ms) => Number.isFinite(ms));
-
-    let salesFloorIso: string | undefined;
-    if (candidateMsList.length > 0) {
-      const minCandidate = Math.min(...candidateMsList) - INCREMENTAL_OVERLAP_MS;
-      const minAllowed = Date.now() - 48 * 60 * 60 * 1000;
-      salesFloorIso = new Date(Math.max(minAllowed, minCandidate)).toISOString();
-    }
+    const salesFloorIso = await computeShiftSalesFloorIso();
 
     await syncNow({
       collections: ['sales', 'expenses', 'inventory'],
@@ -2326,6 +2427,16 @@ function wake(): void {
   void syncNow({ mode: 'poll' });
 }
 
+function handleVisibilityChange(): void {
+  if (isTabHidden()) {
+    if (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush) {
+      void flushVersionManifest({ keepalive: true });
+    }
+    return;
+  }
+  wakeIfStale();
+}
+
 function handlePageHide(): void {
   if (pendingDirtyCollections.size > 0 || pendingVoidManifestFlush) {
     void flushVersionManifest({ keepalive: true });
@@ -2353,7 +2464,7 @@ export function startSync(): void {
     window.addEventListener('pagehide', handlePageHide);
   }
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', wakeIfStale);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
   }
 
   void (async () => {
@@ -2385,7 +2496,7 @@ export function stopSync(): void {
     window.removeEventListener('pagehide', handlePageHide);
   }
   if (typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', wakeIfStale);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
   }
   releaseLeaderLease();
 }
@@ -2440,6 +2551,7 @@ function enqueue(key: string, task: () => Promise<void>, priority = false): Prom
 
 async function rememberPush(collection: string, id: string, response: any): Promise<void> {
   if (!response?.updateTime) return;
+  recordServerClockFromIso(response.updateTime);
   const snap = await getSnapshot();
   snap[collection] = { ...(snap[collection] ?? {}), [id]: response.updateTime };
   await writeSnapshot(snap);
@@ -2610,10 +2722,19 @@ export function pushSale(localId: number, forceQueue = false): Promise<void> {
 
     const watermarks = await getWatermarks();
     const wmMs = watermarks.sales ? Date.parse(watermarks.sales) : Number.NaN;
-    const nowMs = Date.now();
-    const safeUpdatedAt = new Date(
-      Number.isFinite(wmMs) && wmMs >= nowMs ? wmMs + 1000 : nowMs,
-    ).toISOString();
+    const nowMs = serverNowMs();
+    const createdMs = Date.parse(String(sale.createdAt ?? sale.timestamp ?? ''));
+    const shiftStartRow = typeof db.settings?.get === 'function' ? await db.settings.get('shiftStartTime') : undefined;
+    const shiftStartMs = shiftStartRow?.value ? Date.parse(String(shiftStartRow.value)) : Number.NaN;
+    let floorMs = nowMs;
+    if (Number.isFinite(wmMs) && wmMs >= floorMs) floorMs = wmMs + 1000;
+    if (Number.isFinite(createdMs) && createdMs > floorMs && createdMs - nowMs <= 24 * 60 * 60 * 1000) {
+      floorMs = createdMs;
+    }
+    if (Number.isFinite(shiftStartMs) && shiftStartMs >= floorMs && shiftStartMs - nowMs <= 24 * 60 * 60 * 1000) {
+      floorMs = shiftStartMs + 1000;
+    }
+    const safeUpdatedAt = new Date(floorMs).toISOString();
 
     const { id: _id, cloudId, ...payload } = sale;
     const bodyPayload = {
