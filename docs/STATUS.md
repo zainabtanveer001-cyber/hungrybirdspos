@@ -1,6 +1,6 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 61 (Auto PNG Image Invoice for Delivery & Takeaway + Image-Only WhatsApp Sharing)
+- **Current Phase:** Phase 3 Complete — Slice 62 (Auto-Open Customer Direct WhatsApp Chat Right After Billing)
 - **Active Branch:** `main`
 - **Last Updated:** 2026-12-21
 
@@ -225,10 +225,14 @@
   - **Branded Canvas PNG Invoice Renderer (`src/lib/invoiceImage.ts`, `src/lib/receipt.ts`):** Added `buildWhatsAppChatOnlyUrl()` (direct `https://api.whatsapp.com/send?phone=92...` with no `text=` parameter), `shouldAutoSendInvoiceImage()`, `buildInvoiceFilename()`, `buildInvoiceImageModel()`, `renderInvoiceImage()` (zero-dependency `800px` HTML5 `<canvas>` card with `#2941e0` accent bar, `/logo.png` + offline `RECEIPT_LOGO_DATA_URI` fallback, wrapped items/deals/weights/modifiers/notes, bold `#000524` `TOTAL AMOUNT` bar, payment/online details, offline `encodeQrMatrix` QR code, CSP-safe `data:image/png;base64,...` preview, and zero internal Instant Price/cost/margin leakage), `copyInvoiceImageToClipboard()`, `downloadInvoiceImage()`, `openCustomerWhatsAppChat()`, `shareInvoiceImage()` (native mobile file share with desktop clipboard + chat-only WhatsApp fallback), and an `InvoiceDeliveryProvider` seam for optional future Meta WhatsApp Business Cloud API integration.
   - **Auto-Prompt & Universal Image Share UI (`src/lib/printer.ts`, `src/components/InvoiceShareModal.tsx`, `src/components/PrinterSettingsModal.tsx`, `src/App.tsx`, `src/components/SalesHistoryModal.tsx`, `src/components/ClosedShiftDetailView.tsx`, `src/components/CustomersModal.tsx`):** Added `autoSendImageInvoice` (default `true`, synced via `tableOrders/setting_printerSettings`), auto-opened `InvoiceShareModal` after checkout only for `DELIVERY` and `TAKEAWAY` orders with a valid phone number (`DINE_IN` never auto-opens), switched all 4 `Share` entry points across the app to PNG-only sharing with `RECEIPT_SHARED` audit logs, added the Printer Settings toggle + `Preview Image Invoice` modal preview, and guarded `SalesHistoryModal` `Esc` closing while the share dialog is open.
   - Added 9 unit & SSR regression tests across `tests/invoiceImage.test.ts` (7) and `tests/invoiceShareModal.test.tsx` (2).
+- **Slice 62 — Auto-Open Customer Direct WhatsApp Chat Right After Billing:**
+  - **Gesture-Safe Auto-Open & Deferred PNG Clipboard (`src/lib/invoiceImage.ts`, `src/App.tsx`):** Subscribed `App.tsx` to live `printerSettings` so billing knows `autoSendImageInvoice` synchronously inside `complete()`, registered `createPendingClipboardImageCopy()` (`ClipboardItem({ 'image/png': Promise<Blob> })`) and opened a DOM-safe placeholder tab via `openPendingWhatsAppTab()` before the first `await` to avoid popup blockers, redirected the tab directly to the customer's chat-only WhatsApp URL (`navigatePendingWhatsAppTab()` → `https://api.whatsapp.com/send?phone=92...` with zero `text=`) once the PNG renders, and cleaned up on failure.
+  - **Direct Customer Chat Routing & Status Feedback (`src/components/InvoiceShareModal.tsx`, `src/components/PrinterSettingsModal.tsx`):** Added single-run `autoShareTask` consumption (avoiding double canvas rendering), `opening`/`opened`/`blocked` chat status banners, `Open Customer Chat (+92...)` primary CTA (`preferDirectChat: true` so mobile also opens that exact customer's chat instead of the generic share sheet), optional secondary `Attach PNG via Phone Share Sheet` mobile button, and updated Printer Settings helper copy.
+  - Added 4 regression tests across `tests/invoiceImage.test.ts` (10 total) and `tests/invoiceShareModal.test.tsx` (3 total).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **62 passed (62)** test files, **324 passed (324)** tests (`17.02s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `19.98s`).
+- `cd hungrybirds-pos-modern && npm test` → **62 passed (62)** test files, **328 passed (328)** tests (`16.52s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `3.10s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `172` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
