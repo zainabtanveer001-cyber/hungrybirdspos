@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — BUG-028 (Live Sales Cross-Device Sync Reliability, Server Clock Alignment & Faster Manifest Polling)
+- **Current Phase:** Phase 3 Complete — Slice 61 (Auto PNG Image Invoice for Delivery & Takeaway + Image-Only WhatsApp Sharing)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-18
+- **Last Updated:** 2026-12-21
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -221,11 +221,15 @@
   - Captured Google/Firestore server UTC time (`serverClockOffsetMs` from HTTP `Date` headers, `:runQuery` `readTime`, and write `updateTime`), aligned `pushSale()` `updatedAt` to `serverNowMs()` (plus `createdAt`/`shiftStartTime` guards), and clamped future-skewed `sales` watermarks down to `serverNowMs() - 10m` so slow- or fast-clock devices never silently miss live sales.
   - Tightened 1-read manifest polling from `20s / 120s` to `10s / 30s` (keeping `onlineOrders` polling at `30s / 120s`), and shared `computeShiftSalesFloorIso()` with manual `SyncBadge` refresh while also reconciling mismatched `voided` / `refundedAmount` fields.
   - Added 3 regression tests in `tests/shiftCrossDeviceSync.test.ts`.
+- **Slice 61 — Auto PNG Image Invoice for Delivery & Takeaway + Image-Only WhatsApp Sharing:**
+  - **Branded Canvas PNG Invoice Renderer (`src/lib/invoiceImage.ts`, `src/lib/receipt.ts`):** Added `buildWhatsAppChatOnlyUrl()` (direct `https://api.whatsapp.com/send?phone=92...` with no `text=` parameter), `shouldAutoSendInvoiceImage()`, `buildInvoiceFilename()`, `buildInvoiceImageModel()`, `renderInvoiceImage()` (zero-dependency `800px` HTML5 `<canvas>` card with `#2941e0` accent bar, `/logo.png` + offline `RECEIPT_LOGO_DATA_URI` fallback, wrapped items/deals/weights/modifiers/notes, bold `#000524` `TOTAL AMOUNT` bar, payment/online details, offline `encodeQrMatrix` QR code, CSP-safe `data:image/png;base64,...` preview, and zero internal Instant Price/cost/margin leakage), `copyInvoiceImageToClipboard()`, `downloadInvoiceImage()`, `openCustomerWhatsAppChat()`, `shareInvoiceImage()` (native mobile file share with desktop clipboard + chat-only WhatsApp fallback), and an `InvoiceDeliveryProvider` seam for optional future Meta WhatsApp Business Cloud API integration.
+  - **Auto-Prompt & Universal Image Share UI (`src/lib/printer.ts`, `src/components/InvoiceShareModal.tsx`, `src/components/PrinterSettingsModal.tsx`, `src/App.tsx`, `src/components/SalesHistoryModal.tsx`, `src/components/ClosedShiftDetailView.tsx`, `src/components/CustomersModal.tsx`):** Added `autoSendImageInvoice` (default `true`, synced via `tableOrders/setting_printerSettings`), auto-opened `InvoiceShareModal` after checkout only for `DELIVERY` and `TAKEAWAY` orders with a valid phone number (`DINE_IN` never auto-opens), switched all 4 `Share` entry points across the app to PNG-only sharing with `RECEIPT_SHARED` audit logs, added the Printer Settings toggle + `Preview Image Invoice` modal preview, and guarded `SalesHistoryModal` `Esc` closing while the share dialog is open.
+  - Added 9 unit & SSR regression tests across `tests/invoiceImage.test.ts` (7) and `tests/invoiceShareModal.test.tsx` (2).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **60 passed (60)** test files, **315 passed (315)** tests (`33.79s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `32.13s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `168` files).
+- `cd hungrybirds-pos-modern && npm test` → **62 passed (62)** test files, **324 passed (324)** tests (`17.02s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `19.98s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `172` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
