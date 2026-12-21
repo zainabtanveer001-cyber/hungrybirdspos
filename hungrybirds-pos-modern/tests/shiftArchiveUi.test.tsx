@@ -23,6 +23,7 @@ vi.mock('../src/lib/useLive', () => ({
 }));
 
 import { ClosedShiftDetailView } from '../src/components/ClosedShiftDetailView';
+import { ClosedShiftEditForm } from '../src/components/ClosedShiftEditForm';
 import { CustomersModal } from '../src/components/CustomersModal';
 import { SalesHistoryModal } from '../src/components/SalesHistoryModal';
 import { ShiftSummaryModal } from '../src/components/ShiftSummaryModal';
@@ -191,5 +192,66 @@ describe('Permanent Shift Archive, Shift Detail, Customers CRM & Sales History U
     expect(html).toContain('Showing <strong class="text-[#000000]">20</strong> of <strong class="text-[#000000]">25</strong> orders');
     expect(html).toContain('Load 5 more');
     expect(html).toContain('Show all (25)');
+  });
+
+  it('shows duplicate badge, Archived total, and Owner-only Edit/Delete buttons (hidden for MANAGER)', () => {
+    const base = makeShift(1);
+    fixtures.closedShifts = [
+      base,
+      { ...base, id: 'SHIFT_1_DUP', closedBy: 'owner' },
+    ];
+
+    const ownerHtml = renderToStaticMarkup(
+      <ShiftSummaryModal username="owner" role="OWNER" onClose={NOOP} notify={NOOP} onClosed={NOOP} />,
+    ).replace(/\u00a0/g, ' ');
+    expect(ownerHtml).toContain('Archived total:');
+    expect(ownerHtml).toContain('Rs 4,600');
+    expect(ownerHtml).toContain('Possible duplicate');
+    expect(ownerHtml).toContain('Edit shift closed by');
+    expect(ownerHtml).toContain('Delete shift closed by');
+
+    const managerHtml = renderToStaticMarkup(
+      <ShiftSummaryModal username="manager1" role="MANAGER" onClose={NOOP} notify={NOOP} onClosed={NOOP} />,
+    ).replace(/\u00a0/g, ' ');
+    expect(managerHtml).toContain('Possible duplicate');
+    expect(managerHtml).not.toContain('Edit shift closed by');
+    expect(managerHtml).not.toContain('Delete shift closed by');
+
+    const detailOwnerHtml = renderToStaticMarkup(
+      <ClosedShiftDetailView
+        shift={base}
+        shiftOrders={[makeSale(1)]}
+        menu={[]}
+        categories={[]}
+        username="owner"
+        role="OWNER"
+        isDuplicate
+        onBack={NOOP}
+        onEdit={NOOP}
+        onDelete={async () => {}}
+        notify={NOOP}
+      />,
+    );
+    expect(detailOwnerHtml).toContain('Possible duplicate shift detected');
+    expect(detailOwnerHtml).toContain('Edit Shift');
+    expect(detailOwnerHtml).toContain('Delete Shift');
+
+    const editFormHtml = renderToStaticMarkup(
+      <ClosedShiftEditForm
+        shift={base}
+        allSales={[makeSale(1)]}
+        onCancel={NOOP}
+        onSave={async () => {}}
+      />,
+    ).replace(/\u00a0/g, ' ');
+    expect(editFormHtml).toContain('Recalculate from orders');
+    expect(editFormHtml).toContain('Total sales (Rs)');
+    expect(editFormHtml).toContain('Order count');
+    expect(editFormHtml).toContain('Net cash (Rs)');
+    expect(editFormHtml).toContain('Card (Rs)');
+    expect(editFormHtml).toContain('Online (Rs)');
+    expect(editFormHtml).toContain('Opening cash (Rs)');
+    expect(editFormHtml).toContain('Counted drawer cash (Rs)');
+    expect(editFormHtml).toContain('Updated profit');
   });
 });

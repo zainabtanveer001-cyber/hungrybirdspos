@@ -1,20 +1,25 @@
 import { useEffect, useState } from 'react';
-import { ChevronRight, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, ChevronRight, Pencil, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { db } from '../lib/db';
 import {
   buildShiftReport,
+  canManageClosedShifts,
   closeShift,
   computeDrawerVariance,
+  deleteClosedShift,
+  findDuplicateClosedShiftIds,
   getClosedShiftReports,
   getSalesForShift,
   ShiftAlreadyClosedError,
+  updateClosedShift,
 } from '../lib/shift';
-import type { ClosedShiftRecord } from '../lib/shift';
+import type { ClosedShiftRecord, UpdateClosedShiftInput } from '../lib/shift';
 import { isSyncEnabled, syncShiftState } from '../lib/sync';
 import { formatStockQty } from '../lib/inventory';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
 import { ClosedShiftDetailView } from './ClosedShiftDetailView';
+import { ClosedShiftEditForm } from './ClosedShiftEditForm';
 import { Modal } from './Modal';
 import type { UserRole } from '../lib/db/types';
 
@@ -42,6 +47,10 @@ export function ShiftSummaryModal({
   const [closeNote, setCloseNote] = useState('');
   const [closing, setClosing] = useState(false);
   const [selectedShift, setSelectedShift] = useState<ClosedShiftRecord | null>(null);
+  const [editingShift, setEditingShift] = useState<ClosedShiftRecord | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [shiftSearch, setShiftSearch] = useState('');
   const [syncingShift, setSyncingShift] = useState(false);
   const cloudEnabled = isSyncEnabled();
@@ -65,12 +74,46 @@ export function ShiftSummaryModal({
   }, []);
 
   const canInspectHistory = !role || role === 'OWNER' || role === 'MANAGER';
+  const canManageArchive = canManageClosedShifts(role);
+  const duplicateMap = findDuplicateClosedShiftIds(closedReports);
+  const totalArchivedSales = Math.round(
+    closedReports.reduce((sum, entry) => sum + (Number(entry.totalSales) || 0), 0) * 100,
+  ) / 100;
+  const totalArchivedOrders = closedReports.reduce((sum, entry) => sum + (Number(entry.orderCount) || 0), 0);
   const shiftQuery = shiftSearch.trim().toLowerCase();
   const filteredClosedReports = closedReports.filter((entry) => {
     if (!shiftQuery) return true;
     const label = `${entry.closedBy} ${entry.role || ''} ${entry.note || ''} ${new Date(entry.startedAt).toLocaleString()} ${new Date(entry.closedAt).toLocaleString()}`.toLowerCase();
     return label.includes(shiftQuery);
   });
+
+  async function handleSaveShiftEdit(patch: UpdateClosedShiftInput) {
+    if (!editingShift) return;
+    setSavingEdit(true);
+    try {
+      const updated = await updateClosedShift(editingShift.id, patch, username, role);
+      if (selectedShift?.id === updated.id) setSelectedShift(updated);
+      setEditingShift(null);
+      notify('Shift updated & synced.');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleDeleteShift(shiftId: string) {
+    setDeletingId(shiftId);
+    try {
+      await deleteClosedShift(shiftId, username, role);
+      if (selectedShift?.id === shiftId) setSelectedShift(null);
+      if (editingShift?.id === shiftId) setEditingShift(null);
+      setConfirmDeleteId(null);
+      notify('Archived shift removed & synced. Orders and customers remain permanently saved.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to delete shift.');
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   async function handleConfirmClose() {
     setClosing(true);
@@ -107,12 +150,18 @@ export function ShiftSummaryModal({
 
   return (
     <Modal
-      title={selectedShift && canInspectHistory ? 'Archived Shift Details' : 'Shift Summary'}
+      title={
+        editingShift && canManageArchive
+          ? 'Edit Archived Shift'
+          : selectedShift && canInspectHistory
+            ? 'Archived Shift Details'
+            : 'Shift Summary'
+      }
       onClose={onClose}
       wide
-      closeDisabled={closing}
+      closeDisabled={closing || savingEdit || Boolean(deletingId)}
       footer={
-        selectedShift && canInspectHistory ? undefined : confirmingClose ? (
+        (editingShift && canManageArchive) || (selectedShift && canInspectHistory) ? undefined : confirmingClose ? (
           <div className="space-y-2.5">
             <p className="text-xs font-medium text-[#273238]">
               End the current shift? Active-shift ingredient costs will lock permanently and opening cash will reset.
@@ -180,14 +229,26 @@ export function ShiftSummaryModal({
       }
     >
       <div className="space-y-3.5">
-        {selectedShift && canInspectHistory ? (
+        {editingShift && canManageArchive ? (
+          <ClosedShiftEditForm
+            shift={editingShift}
+            allSales={allSales}
+            saving={savingEdit}
+            onCancel={() => setEditingShift(null)}
+            onSave={handleSaveShiftEdit}
+          />
+        ) : selectedShift && canInspectHistory ? (
           <ClosedShiftDetailView
             shift={selectedShift}
             shiftOrders={getSalesForShift(allSales, selectedShift)}
             menu={menu}
             categories={categories}
             username={username}
+            role={role}
+            isDuplicate={duplicateMap.has(selectedShift.id)}
             onBack={() => setSelectedShift(null)}
+            onEdit={canManageArchive ? (s) => setEditingShift(s) : undefined}
+            onDelete={canManageArchive ? handleDeleteShift : undefined}
             notify={notify}
           />
         ) : (
@@ -376,7 +437,16 @@ export function ShiftSummaryModal({
 
         <section className="pt-3 border-t border-[#e0edff] space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Caption>Permanent Closed Shifts Archive ({closedReports.length})</Caption>
+            <div>
+              <Caption>Permanent Closed Shifts Archive ({closedReports.length})</Caption>
+              {closedReports.length > 0 && (
+                <p className="text-[11px] text-[#526066] -mt-1 tabular-nums">
+                  Archived total: <strong className="text-[#000000]">{formatAmount(totalArchivedSales)}</strong> ·{' '}
+                  <strong className="text-[#000000]">{totalArchivedOrders}</strong>{' '}
+                  {totalArchivedOrders === 1 ? 'order' : 'orders'}
+                </p>
+              )}
+            </div>
             {closedReports.length > 0 && (
               <div className="relative w-full sm:w-56">
                 <Search className="w-3.5 h-3.5 text-[#526066] absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden />
@@ -391,6 +461,20 @@ export function ShiftSummaryModal({
               </div>
             )}
           </div>
+          {duplicateMap.size > 0 && (
+            <div
+              role="alert"
+              className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-center gap-2 font-medium"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden />
+              <span>
+                {duplicateMap.size} {duplicateMap.size === 1 ? 'shift looks' : 'shifts look'} like possible duplicates.{' '}
+                {canManageArchive
+                  ? 'Review, edit, or delete duplicate entries below — orders & customers stay saved permanently.'
+                  : 'Ask the Owner to review or remove duplicate entries.'}
+              </span>
+            </div>
+          )}
           {filteredClosedReports.length === 0 ? (
             <p className="text-xs text-[#616f75] py-2">
               {closedReports.length === 0 ? 'No closed shift drawer counts recorded yet.' : 'No closed shifts match your filter.'}
@@ -399,6 +483,9 @@ export function ShiftSummaryModal({
             <ul className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar pr-1">
               {filteredClosedReports.map((entry) => {
                 const { status, variance } = computeDrawerVariance(entry.expectedDrawerCash, entry.countedCash);
+                const isDuplicate = duplicateMap.has(entry.id);
+                const isConfirmingDelete = confirmDeleteId === entry.id;
+                const isDeletingRow = deletingId === entry.id;
                 const badgeClass =
                   status === 'EXACT'
                     ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -412,19 +499,35 @@ export function ShiftSummaryModal({
                       ? `+${formatAmount(variance)} Over`
                       : `-${formatAmount(Math.abs(variance))} Short`;
                 return (
-                  <li key={entry.id}>
+                  <li
+                    key={entry.id}
+                    className={`rounded-[12px] border overflow-hidden ${
+                      isDuplicate ? 'border-amber-300 bg-amber-50/40' : 'border-[#e0edff] bg-[#f8fafd]'
+                    }`}
+                  >
                     <button
                       type="button"
                       disabled={!canInspectHistory}
                       onClick={() => canInspectHistory && setSelectedShift(entry)}
                       aria-label={`Inspect shift closed by ${entry.closedBy} on ${new Date(entry.closedAt).toLocaleDateString()}`}
-                      className="w-full text-left p-3 bg-[#f8fafd] hover:bg-[#eff6ff]/70 border border-[#e0edff] hover:border-[#2941e0] rounded-[12px] text-xs space-y-1.5 transition disabled:opacity-75 disabled:hover:border-[#e0edff]"
+                      className="w-full text-left p-3 hover:bg-[#eff6ff]/70 text-xs space-y-1.5 transition disabled:opacity-75"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-[#000000]">{entry.closedBy}</span>
                           {entry.role && <span className="text-[#526066]"> ({entry.role})</span>}
-                          <span className="text-[#526066]"> · {new Date(entry.closedAt).toLocaleString()}</span>
+                          <span className="text-[#526066]">· {new Date(entry.closedAt).toLocaleString()}</span>
+                          {isDuplicate && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[88px] bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-bold">
+                              <AlertTriangle className="w-3 h-3" aria-hidden />
+                              Possible duplicate
+                            </span>
+                          )}
+                          {entry.editedBy && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#eff6ff] border border-[#c7d9ff] text-[#1f35c4] text-[10px] font-semibold">
+                              Edited
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5">
                           <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-[88px] border tabular-nums ${badgeClass}`}>
@@ -457,6 +560,54 @@ export function ShiftSummaryModal({
                         <p className="text-[11px] text-[#273238] italic">Note: {entry.note}</p>
                       )}
                     </button>
+                    {canManageArchive && (
+                      <div className="px-3 py-2 border-t border-[#e0edff]/80 bg-white/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        {isConfirmingDelete ? (
+                          <>
+                            <span className="font-semibold text-red-800">
+                              Delete shift entry? Orders &amp; customers stay permanently saved.
+                            </span>
+                            <div className="flex items-center gap-1.5 ml-auto">
+                              <button
+                                type="button"
+                                disabled={isDeletingRow}
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2.5 h-7 rounded-[6px] border border-[#788991] bg-white hover:bg-[#eff6ff] text-[#273238] font-semibold"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeletingRow}
+                                onClick={() => void handleDeleteShift(entry.id)}
+                                className="px-2.5 h-7 rounded-[6px] bg-red-600 hover:bg-red-700 text-white font-semibold disabled:opacity-50"
+                              >
+                                {isDeletingRow ? 'Deleting…' : 'Delete Shift'}
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="flex items-center gap-1.5 ml-auto">
+                            <button
+                              type="button"
+                              onClick={() => setEditingShift(entry)}
+                              aria-label={`Edit shift closed by ${entry.closedBy}`}
+                              className="inline-flex items-center gap-1 px-2.5 h-7 rounded-[6px] border border-[#2941e0] bg-[#eff6ff] hover:bg-[#dbeafe] text-[#2941e0] font-semibold transition"
+                            >
+                              <Pencil className="w-3 h-3" aria-hidden /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(entry.id)}
+                              aria-label={`Delete shift closed by ${entry.closedBy}`}
+                              className="inline-flex items-center gap-1 px-2.5 h-7 rounded-[6px] border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold transition"
+                            >
+                              <Trash2 className="w-3 h-3" aria-hidden /> Delete
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </li>
                 );
               })}

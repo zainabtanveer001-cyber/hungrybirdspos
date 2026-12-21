@@ -18,9 +18,11 @@ import {
   localOrderPatch,
   mergeClosedShiftReports,
   mergeCustomerRecords,
+  mergeDeletedClosedShiftIds,
   mergePulledSnapshot,
   mergeSeenVersions,
   parseClosedShiftReportsRaw,
+  parseDeletedClosedShiftIds,
   parseSyncVersionsDoc,
   reconcileMirrorCollection,
   toIso,
@@ -95,6 +97,7 @@ export const SYNCED_SETTING_KEYS = new Set([
   'shiftOpenedBy',
   'shiftStockDeltas',
   'closedShiftReports',
+  'deletedClosedShiftIds',
   'closedShiftManualCosts',
   'lowStockThreshold',
   'printerSettings',
@@ -104,9 +107,14 @@ export const SYNCED_SETTING_KEYS = new Set([
   'googleContactsConfig',
 ]);
 
-const NON_DELETABLE_SETTING_KEYS = new Set(['closedShiftReports', 'shiftStartTime']);
+const NON_DELETABLE_SETTING_KEYS = new Set([
+  'closedShiftReports',
+  'deletedClosedShiftIds',
+  'shiftStartTime',
+]);
 const SHIFT_SETTING_KEYS = new Set([
   'closedShiftReports',
+  'deletedClosedShiftIds',
   'shiftStartTime',
   'shiftOpeningCash',
   'shiftOpenedBy',
@@ -892,9 +900,43 @@ async function applySyncedSetting(doc: any): Promise<void> {
   const key = String(data.key || docId.slice(SETTING_PREFIX.length));
   if (!SYNCED_SETTING_KEYS.has(key)) return;
 
+  if (key === 'deletedClosedShiftIds') {
+    const [existingDeleted, existingClosed] = await Promise.all([
+      db.settings.get(key),
+      db.settings.get('closedShiftReports'),
+    ]);
+    const mergedDeleted = mergeDeletedClosedShiftIds(existingDeleted?.value, data.value);
+    const serializedDeleted = JSON.stringify(mergedDeleted);
+    const filteredClosed = existingClosed?.value
+      ? mergeClosedShiftReports<{ id: string; closedAt?: string; updatedAt?: string }>(
+          existingClosed.value,
+          [],
+          mergedDeleted,
+        )
+      : null;
+    await runAsRemoteApply(async () => {
+      await db.settings.put({ key, value: serializedDeleted });
+      if (filteredClosed) {
+        const serializedClosed = JSON.stringify(filteredClosed);
+        if (serializedClosed !== String(existingClosed?.value ?? '')) {
+          await db.settings.put({ key: 'closedShiftReports', value: serializedClosed });
+        }
+      }
+    });
+    lastSentSig.delete(`tableOrders/${docId}`);
+    return;
+  }
+
   if (key === 'closedShiftReports') {
-    const existing = await db.settings.get(key);
-    const merged = mergeClosedShiftReports<{ id: string; closedAt?: string }>(existing?.value, data.value);
+    const [existing, deletedRow] = await Promise.all([
+      db.settings.get(key),
+      db.settings.get('deletedClosedShiftIds'),
+    ]);
+    const merged = mergeClosedShiftReports<{ id: string; closedAt?: string; updatedAt?: string }>(
+      existing?.value,
+      data.value,
+      deletedRow?.value,
+    );
     const serialized = JSON.stringify(merged);
     await runAsRemoteApply(async () => {
       await db.settings.put({ key, value: serialized });
@@ -1563,7 +1605,13 @@ async function pullCollection(collection: string, snap: Snapshot): Promise<'chan
     collection === 'tableOrders'
       ? [...changed].sort((a, b) => {
           const priority = (id: string) =>
-            id === `${SETTING_PREFIX}closedShiftReports` ? 0 : id === `${SETTING_PREFIX}shiftStartTime` ? 1 : 2;
+            id === `${SETTING_PREFIX}deletedClosedShiftIds`
+              ? 0
+              : id === `${SETTING_PREFIX}closedShiftReports`
+                ? 1
+                : id === `${SETTING_PREFIX}shiftStartTime`
+                  ? 2
+                  : 3;
           return priority(a) - priority(b);
         })
       : changed;
@@ -1649,6 +1697,35 @@ async function reconcilePulledShiftSettings(
   const pushedDocIds: string[] = [];
   let advancedRemoteShiftWindow = false;
 
+  const deletedDocId = `${SETTING_PREFIX}deletedClosedShiftIds`;
+  const localDeletedRow = await db.settings.get('deletedClosedShiftIds');
+  const localDeleted = parseDeletedClosedShiftIds(localDeletedRow?.value);
+  const remoteDeletedDoc = byId.get(deletedDocId);
+  const remoteDeleted = remoteDeletedDoc?.fields
+    ? parseDeletedClosedShiftIds(decodeFields(remoteDeletedDoc.fields).value)
+    : [];
+  const mergedDeleted = mergeDeletedClosedShiftIds(localDeleted, remoteDeleted);
+
+  if (!protectedIds.has(deletedDocId) && mergedDeleted.length > 0) {
+    const remoteDeletedSet = new Set(remoteDeleted);
+    const localDeletedSet = new Set(localDeleted);
+    const remoteMissingTombstones = mergedDeleted.some((id) => !remoteDeletedSet.has(id));
+    const localMissingTombstones = mergedDeleted.some((id) => !localDeletedSet.has(id));
+    const serializedDeleted = JSON.stringify(mergedDeleted);
+    if (localMissingTombstones || (remoteMissingTombstones && serializedDeleted !== String(localDeletedRow?.value ?? ''))) {
+      await runAsRemoteApply(() => db.settings.put({ key: 'deletedClosedShiftIds', value: serializedDeleted }));
+      didMutate = true;
+    }
+    if (remoteMissingTombstones) {
+      lastSentSig.delete(`tableOrders/${deletedDocId}`);
+      protectedIds.add(deletedDocId);
+      pushedDocIds.push(deletedDocId);
+      await pushSetting('deletedClosedShiftIds');
+      didMutate = true;
+      if (isRateLimited()) return { changed: didMutate, pushedDocIds };
+    }
+  }
+
   const closedDocId = `${SETTING_PREFIX}closedShiftReports`;
   const localClosedRow = await db.settings.get('closedShiftReports');
   const localClosed = parseClosedShiftReportsRaw(localClosedRow?.value);
@@ -1656,20 +1733,43 @@ async function reconcilePulledShiftSettings(
   const remoteClosed = remoteClosedDoc?.fields
     ? parseClosedShiftReportsRaw(decodeFields(remoteClosedDoc.fields).value)
     : [];
-  const merged = mergeClosedShiftReports<{ id: string; closedAt?: string }>(localClosed, remoteClosed);
+  const merged = mergeClosedShiftReports<{ id: string; closedAt?: string; updatedAt?: string }>(
+    localClosed,
+    remoteClosed,
+    mergedDeleted,
+  );
 
   if (!protectedIds.has(closedDocId)) {
+    const deletedSet = new Set(mergedDeleted);
     const remoteIds = new Set(remoteClosed.map((r) => r.id));
     const localIds = new Set(localClosed.map((r) => r.id));
+    const remoteById = new Map(remoteClosed.map((r) => [r.id, r]));
+    const remoteHasTombstoned = remoteClosed.some((r) => deletedSet.has(r.id));
+    const localHasTombstoned = localClosed.some((r) => deletedSet.has(r.id));
     const remoteMissingIds = merged.some((r) => !remoteIds.has(r.id));
     const localMissingIds = merged.some((r) => !localIds.has(r.id));
+    const remoteHasStaleEdit = merged.some((r) => {
+      const remoteRec = remoteById.get(r.id);
+      if (!remoteRec) return false;
+      const mergedMs = Date.parse(String(r.updatedAt || ''));
+      const remoteMs = Date.parse(String(remoteRec.updatedAt || ''));
+      if (Number.isFinite(mergedMs) && Number.isFinite(remoteMs)) return mergedMs > remoteMs;
+      return Number.isFinite(mergedMs) && !Number.isFinite(remoteMs);
+    });
+    const remoteNeedsPush = remoteMissingIds || remoteHasTombstoned || remoteHasStaleEdit;
     const serialized = JSON.stringify(merged);
 
-    if (localMissingIds || (remoteMissingIds && serialized !== String(localClosedRow?.value ?? ''))) {
-      await runAsRemoteApply(() => db.settings.put({ key: 'closedShiftReports', value: serialized }));
-      didMutate = true;
+    if (
+      localMissingIds ||
+      localHasTombstoned ||
+      (serialized !== String(localClosedRow?.value ?? '') && (remoteNeedsPush || remoteClosed.length > 0))
+    ) {
+      if (serialized !== String(localClosedRow?.value ?? '')) {
+        await runAsRemoteApply(() => db.settings.put({ key: 'closedShiftReports', value: serialized }));
+        didMutate = true;
+      }
     }
-    if (remoteMissingIds) {
+    if (remoteNeedsPush) {
       lastSentSig.delete(`tableOrders/${closedDocId}`);
       protectedIds.add(closedDocId);
       pushedDocIds.push(closedDocId);

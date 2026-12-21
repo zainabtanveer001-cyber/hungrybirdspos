@@ -16,13 +16,14 @@ import {
   pushShiftSettingsSync,
   syncShiftState,
 } from './sync';
-import { mergeClosedShiftReports } from './syncMap';
-import type { Category, Expense, InventoryItem, MenuItem, Recipe, Sale } from './db/types';
+import { mergeClosedShiftReports, mergeDeletedClosedShiftIds, parseDeletedClosedShiftIds } from './syncMap';
+import type { Category, Expense, InventoryItem, MenuItem, Recipe, Sale, UserRole } from './db/types';
 
 const SHIFT_START = 'shiftStartTime';
 const OPENING_CASH = 'shiftOpeningCash';
 export const SHIFT_OPENED_BY_KEY = 'shiftOpenedBy';
 export const CLOSED_SHIFT_REPORTS_KEY = 'closedShiftReports';
+export const DELETED_CLOSED_SHIFT_IDS_KEY = 'deletedClosedShiftIds';
 
 export const PKR_DENOMINATIONS = [5000, 1000, 500, 100, 50, 20, 10] as const;
 
@@ -65,6 +66,193 @@ export interface ClosedShiftRecord {
   shiftExpenses?: number;
   netProfit?: number;
   uniqueCustomerCount?: number;
+  updatedAt?: string;
+  editedBy?: string;
+}
+
+export interface UpdateClosedShiftInput {
+  startedAt?: string;
+  closedAt?: string;
+  openedBy?: string;
+  closedBy?: string;
+  openingCash?: number;
+  countedCash?: number;
+  totalSales?: number;
+  orderCount?: number;
+  netCash?: number;
+  cardCollected?: number;
+  onlineCollected?: number;
+  dineIn?: number;
+  takeaway?: number;
+  delivery?: number;
+  totalDiscounts?: number;
+  discountedOrderCount?: number;
+  uniqueCustomerCount?: number;
+  note?: string;
+}
+
+/**
+ * Recomputes an archived shift's sales, payment tenders, order counts, drawer expected/variance,
+ * and profit strictly from its linked active `Sale` records (using `getSalesForShift`).
+ */
+export function recalculateShiftTotalsFromSales(
+  shift: ClosedShiftRecord,
+  allSales: Sale[],
+): {
+  matchedOrders: number;
+  totalSales: number;
+  orderCount: number;
+  netCash: number;
+  cardCollected: number;
+  onlineCollected: number;
+  dineIn: number;
+  takeaway: number;
+  delivery: number;
+  totalDiscounts: number;
+  discountedOrderCount: number;
+  uniqueCustomerCount: number;
+  expectedDrawerCash: number;
+  variance: number;
+  grossProfit?: number;
+  netProfit?: number;
+} {
+  const shiftSales = getSalesForShift(allSales, shift);
+  const sum = (pick: (sale: Sale) => number) => shiftSales.reduce((total, sale) => total + pick(sale), 0);
+
+  const totalSales = roundTwo(
+    sum((s) => Math.max(0, (Number(s.total) || 0) - (Number(s.refundedAmount) || 0))),
+  );
+  const cashCollected = sum((sale) =>
+    (sale.payments || []).reduce((total, payment) => {
+      if ((payment.method || 'Cash') !== 'Cash') return total;
+      return total + (Number(payment.cashGiven ?? payment.amount ?? 0) || 0);
+    }, 0),
+  );
+  const changeGiven = sum((s) => Number(s.totalChange) || 0);
+  const rawCardCollected = sum((sale) =>
+    (sale.payments || []).reduce((total, payment) => {
+      if (payment.method !== 'Card') return total;
+      return total + (Number(payment.amount) || 0);
+    }, 0),
+  );
+  const rawOnlineCollected = sum((sale) =>
+    (sale.payments || []).reduce((total, payment) => {
+      if (payment.method !== 'Online') return total;
+      return total + (Number(payment.amount) || 0);
+    }, 0),
+  );
+
+  let cashRefunded = 0;
+  let cardRefunded = 0;
+  let onlineRefunded = 0;
+  let totalDiscounts = 0;
+  let discountedOrderCount = 0;
+  for (const sale of shiftSales) {
+    const allocated = allocateSaleRefundsByMethod(sale);
+    cashRefunded = roundTwo(cashRefunded + allocated.cashRefunded);
+    cardRefunded = roundTwo(cardRefunded + allocated.cardRefunded);
+    onlineRefunded = roundTwo(onlineRefunded + allocated.onlineRefunded);
+
+    const disc =
+      Number(sale.discountAmount) || ((Number(sale.subtotal) || 0) * (Number(sale.discountPercent) || 0)) / 100;
+    totalDiscounts = roundTwo(totalDiscounts + disc);
+    if (disc > 0) discountedOrderCount += 1;
+  }
+
+  const netCash = roundTwo(cashCollected - changeGiven - cashRefunded);
+  const cardCollected = roundTwo(Math.max(0, rawCardCollected - cardRefunded));
+  const onlineCollected = roundTwo(Math.max(0, rawOnlineCollected - onlineRefunded));
+  const dineIn = roundTwo(
+    sum((s) => (s.orderType === 'DINE_IN' ? Math.max(0, (Number(s.total) || 0) - (Number(s.refundedAmount) || 0)) : 0)),
+  );
+  const takeaway = roundTwo(
+    sum((s) => (s.orderType === 'TAKEAWAY' ? Math.max(0, (Number(s.total) || 0) - (Number(s.refundedAmount) || 0)) : 0)),
+  );
+  const delivery = roundTwo(
+    sum((s) => (s.orderType === 'DELIVERY' ? Math.max(0, (Number(s.total) || 0) - (Number(s.refundedAmount) || 0)) : 0)),
+  );
+  const uniqueCustomerCount = buildShiftCustomers(shiftSales).length;
+  const expectedDrawerCash = roundTwo((Number(shift.openingCash) || 0) + netCash);
+  const { variance } = computeDrawerVariance(expectedDrawerCash, Number(shift.countedCash) || 0);
+
+  const hasCostTracking = shift.consumedCost !== undefined || shift.grossProfit !== undefined;
+  const grossProfit = hasCostTracking ? roundTwo(totalSales - (Number(shift.consumedCost) || 0)) : undefined;
+  const netProfit =
+    hasCostTracking || shift.shiftExpenses !== undefined || shift.netProfit !== undefined
+      ? roundTwo((grossProfit ?? totalSales - (Number(shift.consumedCost) || 0)) - (Number(shift.shiftExpenses) || 0))
+      : undefined;
+
+  return {
+    matchedOrders: shiftSales.length,
+    totalSales,
+    orderCount: shiftSales.length,
+    netCash,
+    cardCollected,
+    onlineCollected,
+    dineIn,
+    takeaway,
+    delivery,
+    totalDiscounts,
+    discountedOrderCount,
+    uniqueCustomerCount,
+    expectedDrawerCash,
+    variance,
+    ...(grossProfit !== undefined ? { grossProfit } : {}),
+    ...(netProfit !== undefined ? { netProfit } : {}),
+  };
+}
+
+/** Only the Owner may edit or delete archived closed-shift entries. */
+export function canManageClosedShifts(role?: UserRole | string): boolean {
+  return role === 'OWNER';
+}
+
+export async function getDeletedClosedShiftIds(): Promise<string[]> {
+  const stored = await db.settings.get(DELETED_CLOSED_SHIFT_IDS_KEY);
+  return parseDeletedClosedShiftIds(stored?.value);
+}
+
+/**
+ * Flags archived shifts that look like accidental duplicates created across devices/clocks.
+ * Never deletes records automatically; Owners review and confirm any deletion.
+ */
+export function findDuplicateClosedShiftIds(reports: ClosedShiftRecord[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  const addPair = (aId: string, bId: string) => {
+    const aList = map.get(aId) ?? [];
+    if (!aList.includes(bId)) aList.push(bId);
+    map.set(aId, aList);
+    const bList = map.get(bId) ?? [];
+    if (!bList.includes(aId)) bList.push(aId);
+    map.set(bId, bList);
+  };
+
+  for (let i = 0; i < reports.length; i += 1) {
+    const a = reports[i];
+    const aStart = Date.parse(String(a.startedAt || ''));
+    const aClose = Date.parse(String(a.closedAt || ''));
+    for (let j = i + 1; j < reports.length; j += 1) {
+      const b = reports[j];
+      if (!a.id || !b.id || a.id === b.id) continue;
+      const bStart = Date.parse(String(b.startedAt || ''));
+      const bClose = Date.parse(String(b.closedAt || ''));
+      const startDiff = Number.isFinite(aStart) && Number.isFinite(bStart) ? Math.abs(aStart - bStart) : Number.POSITIVE_INFINITY;
+      const closeDiff = Number.isFinite(aClose) && Number.isFinite(bClose) ? Math.abs(aClose - bClose) : Number.POSITIVE_INFINITY;
+      const sameOrders = Number(a.orderCount) === Number(b.orderCount);
+      const sameSales = Math.abs((Number(a.totalSales) || 0) - (Number(b.totalSales) || 0)) <= 0.01;
+      const sameCounted = Math.abs((Number(a.countedCash) || 0) - (Number(b.countedCash) || 0)) <= 0.01;
+      const hasActivity = Number(a.orderCount) > 0 || (Number(a.totalSales) || 0) > 0;
+
+      const sameWindow = startDiff <= 2 * 60_000 && closeDiff <= 10 * 60_000;
+      const sameStartAndTotals = startDiff <= 60_000 && sameOrders && sameSales;
+      const nearCloseSameActivity = hasActivity && closeDiff <= 5 * 60_000 && sameOrders && sameSales && sameCounted;
+
+      if (sameWindow || sameStartAndTotals || nearCloseSameActivity) {
+        addPair(a.id, b.id);
+      }
+    }
+  }
+  return map;
 }
 
 export interface CloseShiftResult extends ClosedShiftRecord {
@@ -480,7 +668,8 @@ export async function closeShift(
     uniqueCustomerCount,
   };
 
-  const mergedReports = mergeClosedShiftReports<ClosedShiftRecord>([record], existingReports);
+  const deletedIds = await getDeletedClosedShiftIds();
+  const mergedReports = mergeClosedShiftReports<ClosedShiftRecord>([record], existingReports, deletedIds);
   const hadStockDeltas = Boolean(await db.settings.get(SHIFT_STOCK_DELTAS_KEY));
   const updatedSaleIds: number[] = [];
 
@@ -517,6 +706,184 @@ export async function closeShift(
     return { ...record, syncedToCloud };
   }
   return record;
+}
+
+/**
+ * Owner-only edit of an archived closed shift. Recomputes expected drawer cash & variance
+ * automatically while preserving all orders, customers, and payment breakdowns.
+ */
+export async function updateClosedShift(
+  shiftId: string,
+  patch: UpdateClosedShiftInput,
+  actorUsername: string,
+  role?: UserRole | string,
+): Promise<ClosedShiftRecord> {
+  if (!canManageClosedShifts(role)) {
+    throw new Error('Only the Owner can edit archived shifts.');
+  }
+  const wasSyncEnabled = isSyncEnabled();
+  const reports = await getClosedShiftReports();
+  const idx = reports.findIndex((r) => r.id === shiftId);
+  if (idx < 0) throw new Error('Archived shift not found.');
+
+  const current = reports[idx];
+  const startedAt = patch.startedAt !== undefined ? patch.startedAt.trim() : current.startedAt;
+  const closedAt = patch.closedAt !== undefined ? patch.closedAt.trim() : current.closedAt;
+  const startMs = Date.parse(startedAt);
+  const closeMs = Date.parse(closedAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(closeMs)) {
+    throw new Error('Enter valid start and close dates/times.');
+  }
+  if (closeMs < startMs) {
+    throw new Error('Shift close time cannot be earlier than start time.');
+  }
+
+  const closedBy = patch.closedBy !== undefined ? patch.closedBy.trim() : current.closedBy;
+  if (!closedBy) {
+    throw new Error('Closed by name is required.');
+  }
+  const openedBy = patch.openedBy !== undefined ? patch.openedBy.trim() : current.openedBy;
+
+  const parseNonNeg = (raw: number | undefined, fallback: number, label: string): number => {
+    const val = raw !== undefined ? Number(raw) : fallback;
+    if (!Number.isFinite(val) || val < 0) {
+      throw new Error(`${label} must be zero or a positive amount.`);
+    }
+    return roundTwo(val);
+  };
+
+  const openingCash = parseNonNeg(patch.openingCash, current.openingCash, 'Opening cash');
+  const countedCash = parseNonNeg(patch.countedCash, current.countedCash, 'Counted drawer cash');
+  const totalSales = parseNonNeg(patch.totalSales, current.totalSales, 'Total sales');
+  const netCash = parseNonNeg(patch.netCash, current.netCash, 'Net cash');
+  const cardCollected = parseNonNeg(patch.cardCollected, current.cardCollected, 'Card collected');
+  const onlineCollected = parseNonNeg(patch.onlineCollected, current.onlineCollected, 'Online collected');
+  const orderCountRaw = patch.orderCount !== undefined ? Number(patch.orderCount) : current.orderCount;
+  if (!Number.isFinite(orderCountRaw) || orderCountRaw < 0) {
+    throw new Error('Order count must be zero or a positive number.');
+  }
+  const orderCount = Math.floor(orderCountRaw);
+
+  const dineIn = patch.dineIn !== undefined ? parseNonNeg(patch.dineIn, current.dineIn ?? 0, 'Dine-in sales') : current.dineIn;
+  const takeaway =
+    patch.takeaway !== undefined ? parseNonNeg(patch.takeaway, current.takeaway ?? 0, 'Takeaway sales') : current.takeaway;
+  const delivery =
+    patch.delivery !== undefined ? parseNonNeg(patch.delivery, current.delivery ?? 0, 'Delivery sales') : current.delivery;
+  const totalDiscounts =
+    patch.totalDiscounts !== undefined
+      ? parseNonNeg(patch.totalDiscounts, current.totalDiscounts ?? 0, 'Total discounts')
+      : current.totalDiscounts;
+  const discountedOrderCount =
+    patch.discountedOrderCount !== undefined
+      ? Math.floor(parseNonNeg(patch.discountedOrderCount, current.discountedOrderCount ?? 0, 'Discounted orders'))
+      : current.discountedOrderCount;
+  const uniqueCustomerCount =
+    patch.uniqueCustomerCount !== undefined
+      ? Math.floor(parseNonNeg(patch.uniqueCustomerCount, current.uniqueCustomerCount ?? 0, 'Customer count'))
+      : current.uniqueCustomerCount;
+
+  const expectedDrawerCash = roundTwo(openingCash + netCash);
+  const { variance } = computeDrawerVariance(expectedDrawerCash, countedCash);
+  const hasCostTracking = current.consumedCost !== undefined || current.grossProfit !== undefined;
+  const grossProfit = hasCostTracking ? roundTwo(totalSales - (Number(current.consumedCost) || 0)) : current.grossProfit;
+  const netProfit =
+    current.netProfit !== undefined || hasCostTracking || current.shiftExpenses !== undefined
+      ? roundTwo((grossProfit ?? totalSales - (Number(current.consumedCost) || 0)) - (Number(current.shiftExpenses) || 0))
+      : current.netProfit;
+  const noteTrimmed = patch.note !== undefined ? patch.note.trim() : current.note;
+
+  const updated: ClosedShiftRecord = {
+    ...current,
+    startedAt: new Date(startMs).toISOString(),
+    closedAt: new Date(closeMs).toISOString(),
+    ...(openedBy ? { openedBy } : { openedBy: undefined }),
+    closedBy,
+    openingCash,
+    expectedDrawerCash,
+    countedCash,
+    variance,
+    totalSales,
+    orderCount,
+    netCash,
+    cardCollected,
+    onlineCollected,
+    ...(dineIn !== undefined ? { dineIn } : {}),
+    ...(takeaway !== undefined ? { takeaway } : {}),
+    ...(delivery !== undefined ? { delivery } : {}),
+    ...(totalDiscounts !== undefined ? { totalDiscounts } : {}),
+    ...(discountedOrderCount !== undefined ? { discountedOrderCount } : {}),
+    ...(uniqueCustomerCount !== undefined ? { uniqueCustomerCount } : {}),
+    ...(grossProfit !== undefined ? { grossProfit } : {}),
+    ...(netProfit !== undefined ? { netProfit } : {}),
+    ...(noteTrimmed ? { note: noteTrimmed } : { note: undefined }),
+    updatedAt: new Date().toISOString(),
+    editedBy: actorUsername,
+  };
+  if (!updated.openedBy) delete updated.openedBy;
+  if (!updated.note) delete updated.note;
+
+  const nextReports = [...reports];
+  nextReports[idx] = updated;
+  nextReports.sort((a, b) => Date.parse(String(b.closedAt || '')) - Date.parse(String(a.closedAt || '')));
+
+  await db.settings.put({
+    key: CLOSED_SHIFT_REPORTS_KEY,
+    value: JSON.stringify(nextReports),
+  });
+
+  await logAudit(
+    'SHIFT_EDIT',
+    `Edited shift ${shiftId} (closedBy ${updated.closedBy}, sales ${totalSales}, orders ${orderCount}, opening ${openingCash}, counted ${countedCash}, variance ${variance >= 0 ? `+${variance}` : variance})`,
+    actorUsername,
+  );
+  await pushShiftSettingsSync([CLOSED_SHIFT_REPORTS_KEY], wasSyncEnabled).catch(() => false);
+  return updated;
+}
+
+/**
+ * Owner-only delete of an archived closed-shift entry (e.g. accidental duplicate).
+ * Writes a synced tombstone ID so other devices never resurrect it. Orders and customers
+ * are NEVER deleted or modified.
+ */
+export async function deleteClosedShift(
+  shiftId: string,
+  actorUsername: string,
+  role?: UserRole | string,
+): Promise<{ deleted: ClosedShiftRecord; remainingCount: number }> {
+  if (!canManageClosedShifts(role)) {
+    throw new Error('Only the Owner can delete archived shifts.');
+  }
+  const wasSyncEnabled = isSyncEnabled();
+  const [reports, existingDeleted] = await Promise.all([
+    getClosedShiftReports(),
+    getDeletedClosedShiftIds(),
+  ]);
+  const target = reports.find((r) => r.id === shiftId);
+  if (!target) throw new Error('Archived shift not found.');
+
+  const remaining = reports.filter((r) => r.id !== shiftId);
+  const nextDeleted = mergeDeletedClosedShiftIds(existingDeleted, [shiftId]);
+
+  await db.transaction('rw', db.settings, async () => {
+    await db.settings.put({
+      key: DELETED_CLOSED_SHIFT_IDS_KEY,
+      value: JSON.stringify(nextDeleted),
+    });
+    await db.settings.put({
+      key: CLOSED_SHIFT_REPORTS_KEY,
+      value: JSON.stringify(remaining),
+    });
+  });
+
+  await logAudit(
+    'SHIFT_DELETE',
+    `Deleted archived shift ${shiftId} (closed by ${target.closedBy}, ${target.orderCount} orders, Rs ${target.totalSales}). All orders & customers preserved.`,
+    actorUsername,
+  );
+  await pushShiftSettingsSync([DELETED_CLOSED_SHIFT_IDS_KEY, CLOSED_SHIFT_REPORTS_KEY], wasSyncEnabled).catch(
+    () => false,
+  );
+  return { deleted: target, remainingCount: remaining.length };
 }
 
 export interface ShiftReport {

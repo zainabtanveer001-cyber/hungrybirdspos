@@ -1399,4 +1399,79 @@ describe('BUG-025 cross-device & cross-account shift summary and closing sync', 
     expect(reportB.totalSales).toBe(1800);
     expect(deviceB.sales.get(1)?.voided).toBe(true);
   });
+
+  it('Slice 63: syncs Owner shift delete tombstones and total-sales edits across devices without resurrecting duplicates', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T01:00:00.000Z'));
+    const cloud = createMockCloud();
+    vi.stubGlobal('fetch', cloud.fetchMock);
+
+    const shiftKeep = {
+      id: 'SHIFT_KEEP',
+      startedAt: '2026-12-20T08:00:00.000Z',
+      closedAt: '2026-12-20T22:00:00.000Z',
+      closedBy: 'manager1',
+      openingCash: 5000,
+      expectedDrawerCash: 25000,
+      countedCash: 25000,
+      variance: 0,
+      netCash: 20000,
+      cardCollected: 10000,
+      onlineCollected: 0,
+      totalSales: 30000,
+      orderCount: 15,
+      note: 'Original longer note',
+    };
+    const shiftDup = {
+      ...shiftKeep,
+      id: 'SHIFT_DUP',
+      closedBy: 'owner',
+    };
+    const initialSerialized = JSON.stringify([shiftKeep, shiftDup]);
+
+    const deviceA = createDeviceStore();
+    deviceA.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_ownera01' });
+    deviceA.settings.set('closedShiftReports', { key: 'closedShiftReports', value: initialSerialized });
+    deviceA.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-20T22:00:00.000Z' });
+
+    const deviceB = createDeviceStore();
+    deviceB.settings.set('sync.deviceId', { key: 'sync.deviceId', value: 'd_staleB01' });
+    deviceB.settings.set('closedShiftReports', { key: 'closedShiftReports', value: initialSerialized });
+    deviceB.settings.set('shiftStartTime', { key: 'shiftStartTime', value: '2026-12-20T22:00:00.000Z' });
+
+    // Seed cloud with both duplicate shifts
+    const ctxA = await loadDeviceContext(deviceA, true);
+    await ctxA.sync.syncNow({ mode: 'poll', reconcileShift: true });
+    const ctxB = await loadDeviceContext(deviceB, true);
+    await ctxB.sync.syncNow({ mode: 'poll', reconcileShift: true });
+
+    // Device A deletes SHIFT_DUP and edits SHIFT_KEEP totalSales (clearing note!)
+    await ctxA.shift.deleteClosedShift('SHIFT_DUP', 'owner', 'OWNER');
+    vi.setSystemTime(new Date('2026-12-22T01:05:00.000Z'));
+    await ctxA.shift.updateClosedShift(
+      'SHIFT_KEEP',
+      { totalSales: 28000, netCash: 18000, openingCash: 5000, countedCash: 23000, note: '' },
+      'owner',
+      'OWNER',
+    );
+    await ctxA.sync.flushPendingSyncBeforeLogout(1000);
+
+    // Device B (still holding SHIFT_DUP and old 30k SHIFT_KEEP) polls -> removes SHIFT_DUP & applies 28k edit!
+    const ctxB2 = await loadDeviceContext(deviceB, true);
+    await ctxB2.sync.syncNow({ mode: 'poll', reconcileShift: true });
+
+    const reportsB = await ctxB2.shift.getClosedShiftReports();
+    expect(reportsB.map((r) => r.id)).toEqual(['SHIFT_KEEP']);
+    expect(reportsB[0].totalSales).toBe(28000);
+    expect(reportsB[0].expectedDrawerCash).toBe(23000);
+    expect(reportsB[0].variance).toBe(0);
+    expect(reportsB[0].editedBy).toBe('owner');
+    expect(reportsB[0].note).toBeUndefined();
+
+    // Even after a second sync cycle from Device A, SHIFT_DUP never resurrects
+    await ctxA.sync.syncNow({ mode: 'poll', reconcileShift: true });
+    const reportsA = await ctxA.shift.getClosedShiftReports();
+    expect(reportsA.map((r) => r.id)).toEqual(['SHIFT_KEEP']);
+    expect(reportsA[0].totalSales).toBe(28000);
+  });
 });

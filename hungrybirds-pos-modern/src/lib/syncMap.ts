@@ -500,24 +500,87 @@ function shiftRecordRichness(record: Record<string, any>): number {
   return score;
 }
 
+/** Safely parses a serialized JSON string or array into unique non-empty tombstoned shift IDs. */
+export function parseDeletedClosedShiftIds(raw: unknown): string[] {
+  if (!raw) return [];
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set<string>();
+  for (const item of parsed) {
+    if (typeof item === 'string') {
+      const clean = item.trim();
+      if (clean) seen.add(clean);
+    }
+  }
+  return [...seen].sort();
+}
+
+/** Union-merges local and remote deleted closed-shift tombstone IDs so deleted shifts never resurrect. */
+export function mergeDeletedClosedShiftIds(localRaw: unknown, remoteRaw: unknown): string[] {
+  const merged = new Set<string>([
+    ...parseDeletedClosedShiftIds(localRaw),
+    ...parseDeletedClosedShiftIds(remoteRaw),
+  ]);
+  return [...merged].sort();
+}
+
+function shiftRecordUpdatedMs(record: Record<string, any>): number {
+  const ms = Date.parse(String(record.updatedAt || ''));
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+
 /**
  * Union-merges local and remote closed-shift archives by `id` without clobbering offline
- * or multi-terminal closes, keeping the richest snapshot on duplicate IDs and sorting newest-first.
+ * or multi-terminal closes. On matching IDs, a strictly newer `updatedAt` (explicit Owner edit)
+ * always wins over older copies; otherwise the richest snapshot is kept. Tombstoned IDs are excluded.
  */
-export function mergeClosedShiftReports<T extends { id: string; closedAt?: string }>(
+export function mergeClosedShiftReports<T extends { id: string; closedAt?: string; updatedAt?: string }>(
   localRaw: unknown,
   remoteRaw: unknown,
+  deletedIdsRaw?: unknown,
 ): T[] {
+  const deleted = new Set(parseDeletedClosedShiftIds(deletedIdsRaw));
   const byId = new Map<string, Record<string, any>>();
 
-  for (const rec of parseClosedShiftReportsRaw(localRaw)) {
-    byId.set(rec.id, rec);
-  }
-  for (const rec of parseClosedShiftReportsRaw(remoteRaw)) {
+  const upsert = (rec: Record<string, any>, preferIncomingOnTie: boolean) => {
+    if (deleted.has(rec.id)) return;
     const existing = byId.get(rec.id);
-    if (!existing || shiftRecordRichness(rec) >= shiftRecordRichness(existing)) {
+    if (!existing) {
+      byId.set(rec.id, rec);
+      return;
+    }
+    const existingUpdated = shiftRecordUpdatedMs(existing);
+    const incomingUpdated = shiftRecordUpdatedMs(rec);
+    if (Number.isFinite(incomingUpdated) && Number.isFinite(existingUpdated) && incomingUpdated !== existingUpdated) {
+      if (incomingUpdated > existingUpdated) byId.set(rec.id, rec);
+      return;
+    }
+    if (Number.isFinite(incomingUpdated) && !Number.isFinite(existingUpdated)) {
+      byId.set(rec.id, rec);
+      return;
+    }
+    if (!Number.isFinite(incomingUpdated) && Number.isFinite(existingUpdated)) {
+      return;
+    }
+    const existingRich = shiftRecordRichness(existing);
+    const incomingRich = shiftRecordRichness(rec);
+    if (incomingRich > existingRich || (preferIncomingOnTie && incomingRich === existingRich)) {
       byId.set(rec.id, rec);
     }
+  };
+
+  for (const rec of parseClosedShiftReportsRaw(localRaw)) {
+    upsert(rec, true);
+  }
+  for (const rec of parseClosedShiftReportsRaw(remoteRaw)) {
+    upsert(rec, true);
   }
 
   return [...byId.values()].sort((a, b) => {

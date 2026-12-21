@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronLeft, Download, Printer, RefreshCw, Share2, Users } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, Download, Pencil, Printer, RefreshCw, Share2, Trash2, Users } from 'lucide-react';
 import { formatWeightShort } from '../lib/cart';
 import { computeCategoryBreakdown } from '../lib/categoryAnalytics';
 import { buildShiftCustomers } from '../lib/customers';
@@ -10,10 +10,10 @@ import { getSaleOrderNumber } from '../lib/orderSearch';
 import { summarizeSalesPriceOverrides } from '../lib/priceOverride';
 import { getSaleSharePhone, printReceipt } from '../lib/receipt';
 import { InvoiceShareModal } from './InvoiceShareModal';
-import { computeDrawerVariance } from '../lib/shift';
+import { canManageClosedShifts, computeDrawerVariance } from '../lib/shift';
 import type { ClosedShiftRecord } from '../lib/shift';
 import { isSyncEnabled, syncFullHistory } from '../lib/sync';
-import type { Category, MenuItem, Sale } from '../lib/db/types';
+import type { Category, MenuItem, Sale, UserRole } from '../lib/db/types';
 
 export function ClosedShiftDetailView({
   shift,
@@ -21,7 +21,11 @@ export function ClosedShiftDetailView({
   menu,
   categories,
   username,
+  role,
+  isDuplicate = false,
   onBack,
+  onEdit,
+  onDelete,
   notify,
 }: {
   shift: ClosedShiftRecord;
@@ -29,12 +33,19 @@ export function ClosedShiftDetailView({
   menu: MenuItem[];
   categories: Category[];
   username: string;
+  role?: UserRole;
+  isDuplicate?: boolean;
   onBack: () => void;
+  onEdit?: (shift: ClosedShiftRecord) => void;
+  onDelete?: (shiftId: string) => Promise<void>;
   notify: (message: string) => void;
 }) {
   const [tab, setTab] = useState<'summary' | 'orders' | 'customers'>('summary');
   const [shareFor, setShareFor] = useState<Sale | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [syncingMissing, setSyncingMissing] = useState(false);
+  const canManage = canManageClosedShifts(role);
   const cloudEnabled = isSyncEnabled();
   const hasMissingOrders = shiftOrders.length < shift.orderCount && cloudEnabled;
   const customers: ShiftCustomerRow[] = buildShiftCustomers(shiftOrders);
@@ -146,14 +157,81 @@ export function ClosedShiftDetailView({
         >
           <ChevronLeft className="w-3.5 h-3.5" aria-hidden /> Back to Shift Summary
         </button>
-        <button
-          type="button"
-          onClick={exportShiftCsv}
-          className="inline-flex items-center gap-1.5 px-3 min-h-9 rounded-[8px] bg-[#2941e0] hover:bg-[#1f35c4] text-white text-xs font-semibold transition"
-        >
-          <Download className="w-3.5 h-3.5" aria-hidden /> Export Shift CSV
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canManage && onEdit && (
+            <button
+              type="button"
+              onClick={() => onEdit(shift)}
+              className="inline-flex items-center gap-1 px-2.5 min-h-9 rounded-[8px] border border-[#2941e0] bg-[#eff6ff] hover:bg-[#dbeafe] text-xs font-semibold text-[#2941e0] transition"
+            >
+              <Pencil className="w-3.5 h-3.5" aria-hidden /> Edit Shift
+            </button>
+          )}
+          {canManage && onDelete && (
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmingDelete(true)}
+              className="inline-flex items-center gap-1 px-2.5 min-h-9 rounded-[8px] border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 disabled:opacity-50 transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden /> Delete Shift
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={exportShiftCsv}
+            className="inline-flex items-center gap-1.5 px-3 min-h-9 rounded-[8px] bg-[#2941e0] hover:bg-[#1f35c4] text-white text-xs font-semibold transition"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden /> Export Shift CSV
+          </button>
+        </div>
       </div>
+
+      {isDuplicate && (
+        <div
+          role="alert"
+          className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-center gap-2 font-medium"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden />
+          <span>Possible duplicate shift detected. Review its totals before deleting — orders and customers stay saved permanently.</span>
+        </div>
+      )}
+
+      {canManage && onDelete && confirmingDelete && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs space-y-2"
+        >
+          <p className="font-semibold text-red-900">
+            Delete this archived shift entry? All orders &amp; customers stay permanently saved and will not be deleted.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmingDelete(false)}
+              className="px-3 h-8 rounded-[8px] border border-[#788991] bg-white hover:bg-[#eff6ff] text-[#273238] font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={async () => {
+                setDeleting(true);
+                try {
+                  await onDelete(shift.id);
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+              className="px-3 h-8 rounded-[8px] bg-red-600 hover:bg-red-700 text-white font-semibold disabled:opacity-50"
+            >
+              {deleting ? 'Deleting…' : 'Confirm Delete'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="p-3 rounded-2xl bg-[#f8fafd] border border-[#e0edff] text-xs text-[#526066] space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -180,6 +258,12 @@ export function ClosedShiftDetailView({
           {new Date(shift.startedAt).toLocaleString()} → {new Date(shift.closedAt).toLocaleString()}
           {shift.openedBy ? ` · Opened by ${shift.openedBy}` : ''}
         </p>
+        {shift.editedBy && (
+          <p className="text-[11px] text-[#526066]">
+            Edited by <strong className="text-[#273238]">{shift.editedBy}</strong>
+            {shift.updatedAt ? ` · ${new Date(shift.updatedAt).toLocaleString()}` : ''}
+          </p>
+        )}
         {shift.note && <p className="italic text-[#273238]">Note: {shift.note}</p>}
       </div>
 
