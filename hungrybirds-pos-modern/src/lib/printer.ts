@@ -108,6 +108,8 @@ export interface PrinterSettings {
   paperWidth: '58mm' | '80mm';
   /** Print the receipt by itself as soon as a sale is completed. */
   autoPrint: boolean;
+  /** Open PNG image invoice sharing automatically for Delivery & Takeaway orders with a phone number. */
+  autoSendImageInvoice?: boolean;
   /** Print a kitchen ticket above the customer copy. */
   printKitchenTicket: boolean;
   /** What the receipt shows. */
@@ -168,6 +170,7 @@ export const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {
   receiptFontSize: 'normal',
   paperWidth: '80mm',
   autoPrint: true,
+  autoSendImageInvoice: true,
   printKitchenTicket: false,
   showLogo: true,
   printOrderDetails: true,

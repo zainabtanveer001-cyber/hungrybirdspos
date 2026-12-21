@@ -16,7 +16,8 @@ import {
   importPhoneContactsToDb,
   parseImportedContactsFile,
 } from '../lib/phoneContacts';
-import { getSaleSharePhone, printReceipt, shareReceipt } from '../lib/receipt';
+import { getSaleSharePhone, printReceipt } from '../lib/receipt';
+import { InvoiceShareModal } from './InvoiceShareModal';
 import { isSyncEnabled, syncFullHistory } from '../lib/sync';
 import { useLive } from '../lib/useLive';
 import { formatAmount } from '../lib/format';
@@ -338,6 +339,7 @@ function CustomerHistory({
   const rawSales = useLive(() => db.sales.toArray(), []);
   const sales = useMemo(() => rawSales ?? [], [rawSales]);
   const [saved, setSaved] = useState(false);
+  const [shareFor, setShareFor] = useState<Sale | null>(null);
   const [orderSearch, setOrderSearch] = useState('');
 
   const targetCanon = canonicalPhoneDigits(customer.phone || customer.id);
@@ -376,20 +378,8 @@ function CustomerHistory({
     }
   }
 
-  async function handleShare(sale: Sale) {
-    try {
-      const { phone } = await shareReceipt(sale);
-      const code = getSaleOrderNumber(sale) || `HBR-${sale.id ?? ''}`;
-      await logAudit(
-        'RECEIPT_SHARED',
-        `Receipt for Order #${code} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
-        username,
-        sale.id,
-      );
-      notify(phone ? `Opening WhatsApp chat for +${phone}…` : `Sharing receipt for Order #${code}…`);
-    } catch {
-      notify('Failed to share receipt.');
-    }
+  function handleShare(sale: Sale) {
+    setShareFor(sale);
   }
 
   return (
@@ -502,6 +492,15 @@ function CustomerHistory({
             );
           })}
         </ul>
+      )}
+
+      {shareFor && (
+        <InvoiceShareModal
+          sale={shareFor}
+          username={username}
+          notify={notify}
+          onClose={() => setShareFor(null)}
+        />
       )}
     </div>
   );

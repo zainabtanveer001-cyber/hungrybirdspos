@@ -31,7 +31,9 @@ import { logAudit } from '../lib/audit';
 import { formatAmount } from '../lib/format';
 import { formatBillTimestamp, formatDecimal, printBrowserTestReceipt, resolveReceiptProfile, RESTAURANT } from '../lib/receipt';
 import { RECEIPT_LOGO_DATA_URI } from '../lib/receiptLogo';
+import { InvoiceShareModal } from './InvoiceShareModal';
 import { Modal } from './Modal';
+import type { Sale } from '../lib/db/types';
 
 const FONT_OPTIONS: Array<{ value: ReceiptFontSize; label: string }> = [
   { value: 'small', label: 'Small (compact)' },
@@ -89,6 +91,7 @@ export function PrinterSettingsModal({ username, notify, preview, onClose }: {
   const [connecting, setConnecting] = useState(false);
   const [testing, setTesting] = useState(false);
   const [usbAccessDenied, setUsbAccessDenied] = useState(false);
+  const [previewInvoiceOpen, setPreviewInvoiceOpen] = useState(false);
   const [previewTime] = useState(() => Date.now());
 
   useEffect(() => {
@@ -205,10 +208,12 @@ export function PrinterSettingsModal({ username, notify, preview, onClose }: {
   const normalizedQrUrl = useMemo(() => normalizeQrUrl(rawQrUrl), [rawQrUrl]);
 
   return (
+    <>
     <Modal
       title="Printer & Receipt Settings"
       onClose={onClose}
       wide
+      closeDisabled={previewInvoiceOpen}
       footer={
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl text-xs font-bold bg-gray-100 text-gray-700 hover:bg-gray-200">
@@ -595,6 +600,30 @@ export function PrinterSettingsModal({ username, notify, preview, onClose }: {
               Print the receipt automatically when a sale is completed
             </label>
 
+            <div className="rounded-xl bg-[#f8fafd] border border-[#e0edff] p-2.5 space-y-1.5">
+              <label className="flex items-center gap-2 text-xs font-medium text-[#000524] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.autoSendImageInvoice !== false}
+                  onChange={(e) => setSettings({ ...settings, autoSendImageInvoice: e.target.checked })}
+                  className="rounded border-gray-300 text-[#2941e0] focus:ring-[#2941e0]"
+                />
+                Auto-open PNG image invoice for Delivery &amp; Takeaway (with phone #)
+              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+                <p className="text-[11px] text-[#526066]">
+                  Browser copies PNG &amp; opens WhatsApp chat on desktop, or shares image file on mobile (no receipt text).
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setPreviewInvoiceOpen(true)}
+                  className="px-2.5 h-8 rounded-[8px] border border-[#2941e0] bg-white hover:bg-[#eff6ff] text-[#2941e0] text-[11px] font-semibold shrink-0 transition"
+                >
+                  Preview Image Invoice
+                </button>
+              </div>
+            </div>
+
             <label className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
               <input
                 type="checkbox"
@@ -788,6 +817,44 @@ export function PrinterSettingsModal({ username, notify, preview, onClose }: {
         </div>
       )}
     </Modal>
+    {previewInvoiceOpen && settings && (
+      <InvoiceShareModal
+        sale={{
+          id: 42,
+          orderNumber: 'HBR-42',
+          timestamp: new Date(previewTime).toISOString(),
+          orderType: 'DELIVERY',
+          serverUser: username,
+          items: [
+            { id: 'm1', menuItemId: 'm1', name: 'Crispy Zinger Burger', price: 770, qty: 2 },
+            { id: 'm2', menuItemId: 'm2', name: 'Loaded Fries', price: 450, qty: 1 },
+          ],
+          subtotal: 1990,
+          discountPercent: 0,
+          discountAmount: 0,
+          deliveryCharge: 100,
+          packingCharge: 0,
+          taxPercent: 0,
+          taxAmount: 0,
+          otherCharge: 0,
+          total: 2090,
+          payments: [{ method: 'Cash', amount: 2500, cashGiven: 2500, change: 410 }],
+          totalReceived: 2500,
+          totalChange: 410,
+          deliveryInfo: {
+            name: preview?.customerName || 'Ayesha',
+            phone: preview?.customerPhone || '0300-1234567',
+            address: 'Sample Delivery Address',
+          },
+        } satisfies Sale}
+        username={username}
+        settingsOverride={settings}
+        previewOnly
+        notify={notify}
+        onClose={() => setPreviewInvoiceOpen(false)}
+      />
+    )}
+    </>
   );
 }
 

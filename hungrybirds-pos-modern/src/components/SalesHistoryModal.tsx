@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import { Download, Pencil, Printer, RefreshCw, RotateCcw, Search, Share2, Trash2 } from 'lucide-react';
 import { db } from '../lib/db';
 import { useLive } from '../lib/useLive';
-import { logAudit } from '../lib/audit';
 import { formatWeightShort } from '../lib/cart';
 import { saleCustomerName, saleCustomerPhone } from '../lib/customers';
 import {
@@ -17,7 +16,8 @@ import { voidSales } from '../lib/sales';
 import { isSyncEnabled, syncFullHistory } from '../lib/sync';
 import { formatAmount } from '../lib/format';
 import { refundableTotal } from '../lib/refunds';
-import { printReceipt, getSaleSharePhone, shareReceipt } from '../lib/receipt';
+import { printReceipt, getSaleSharePhone } from '../lib/receipt';
+import { InvoiceShareModal } from './InvoiceShareModal';
 import { getClosedShiftReports, getShiftStart } from '../lib/shift';
 import { computeCategoryBreakdown, computeSaleCategoryShares } from '../lib/categoryAnalytics';
 import { downloadCsv, datedFilename } from '../lib/export';
@@ -56,6 +56,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
   const [returnStock, setReturnStock] = useState(true);
   const [pinFor, setPinFor] = useState<(() => void) | null>(null);
   const [refundFor, setRefundFor] = useState<Sale | null>(null);
+  const [shareFor, setShareFor] = useState<Sale | null>(null);
 
   const canVoid = role === 'OWNER' || role === 'MANAGER';
   const canRefund = canVoid;
@@ -200,14 +201,8 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
     }
   }
 
-  async function share(sale: Sale) {
-    const { phone } = await shareReceipt(sale);
-    await logAudit(
-      'RECEIPT_SHARED',
-      `Receipt for Order #${sale.id} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
-      username,
-      sale.id,
-    );
+  function share(sale: Sale) {
+    setShareFor(sale);
   }
 
   function exportCsv() {
@@ -280,7 +275,7 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
 
   return (
     <>
-      <Modal title="Sales History" onClose={onClose} wide>
+      <Modal title="Sales History" onClose={onClose} wide closeDisabled={Boolean(shareFor)}>
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[200px]">
@@ -788,6 +783,15 @@ export function SalesHistoryModal({ role, username, onClose, onReopen, notify, h
           notify={notify}
           onClose={() => setRefundFor(null)}
           onDone={() => { setRefundFor(null); }}
+        />
+      )}
+
+      {shareFor && (
+        <InvoiceShareModal
+          sale={shareFor}
+          username={username}
+          notify={notify}
+          onClose={() => setShareFor(null)}
         />
       )}
     </>

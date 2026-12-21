@@ -706,6 +706,12 @@ export function getSaleSharePhone(sale: Pick<Sale, 'customer' | 'deliveryInfo'>)
   return formatWhatsAppPhone(sale.deliveryInfo?.phone || sale.customer?.phone);
 }
 
+/** Direct WhatsApp chat URL with no prefilled message text (used when sharing a PNG image invoice). */
+export function buildWhatsAppChatOnlyUrl(rawPhone?: string): string {
+  const clean = formatWhatsAppPhone(rawPhone);
+  return clean ? `https://api.whatsapp.com/send?phone=${clean}` : 'https://api.whatsapp.com/send';
+}
+
 /** Builds the WhatsApp share URL; opens direct chat when the bill has a customer phone number. */
 export function buildWhatsAppShareUrl(
   sale: Sale,

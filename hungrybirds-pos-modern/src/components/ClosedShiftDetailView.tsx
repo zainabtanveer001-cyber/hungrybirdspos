@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { ChevronLeft, Download, Printer, RefreshCw, Share2, Users } from 'lucide-react';
-import { logAudit } from '../lib/audit';
 import { formatWeightShort } from '../lib/cart';
 import { computeCategoryBreakdown } from '../lib/categoryAnalytics';
 import { buildShiftCustomers } from '../lib/customers';
@@ -9,7 +8,8 @@ import { datedFilename, downloadCsv } from '../lib/export';
 import { formatAmount } from '../lib/format';
 import { getSaleOrderNumber } from '../lib/orderSearch';
 import { summarizeSalesPriceOverrides } from '../lib/priceOverride';
-import { getSaleSharePhone, printReceipt, shareReceipt } from '../lib/receipt';
+import { getSaleSharePhone, printReceipt } from '../lib/receipt';
+import { InvoiceShareModal } from './InvoiceShareModal';
 import { computeDrawerVariance } from '../lib/shift';
 import type { ClosedShiftRecord } from '../lib/shift';
 import { isSyncEnabled, syncFullHistory } from '../lib/sync';
@@ -33,6 +33,7 @@ export function ClosedShiftDetailView({
   notify: (message: string) => void;
 }) {
   const [tab, setTab] = useState<'summary' | 'orders' | 'customers'>('summary');
+  const [shareFor, setShareFor] = useState<Sale | null>(null);
   const [syncingMissing, setSyncingMissing] = useState(false);
   const cloudEnabled = isSyncEnabled();
   const hasMissingOrders = shiftOrders.length < shift.orderCount && cloudEnabled;
@@ -131,19 +132,8 @@ export function ClosedShiftDetailView({
     }
   }
 
-  async function handleShare(sale: Sale) {
-    try {
-      const { phone } = await shareReceipt(sale);
-      await logAudit(
-        'RECEIPT_SHARED',
-        `Receipt for Order #${sale.id} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
-        username,
-        sale.id,
-      );
-      notify(phone ? `Opening WhatsApp chat for +${phone}…` : `Sharing receipt for Order #${sale.id}…`);
-    } catch {
-      notify('Failed to share receipt.');
-    }
+  function handleShare(sale: Sale) {
+    setShareFor(sale);
   }
 
   return (
@@ -399,6 +389,15 @@ export function ClosedShiftDetailView({
             ))
           )}
         </div>
+      )}
+
+      {shareFor && (
+        <InvoiceShareModal
+          sale={shareFor}
+          username={username}
+          notify={notify}
+          onClose={() => setShareFor(null)}
+        />
       )}
     </div>
   );

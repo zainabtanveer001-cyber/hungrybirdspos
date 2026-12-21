@@ -34,7 +34,8 @@ import { holdOrder } from './lib/held';
 import { deriveOnlineOrderCharges, setOrderStatus } from './lib/onlineOrders';
 import { formatAmount } from './lib/format';
 import { MIN_DELIVERY_ORDER, recordSale, reopenSale, verifyStock } from './lib/sales';
-import { printReceipt, shareReceipt } from './lib/receipt';
+import { printReceipt } from './lib/receipt';
+import { shouldAutoSendInvoiceImage } from './lib/invoiceImage';
 import { getPrinterSettings, restorePrinterDevice } from './lib/printer';
 import {
   PIN_PROTECTED_SCREENS,
@@ -71,6 +72,7 @@ import { ShiftSummaryModal } from './components/ShiftSummaryModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { PrinterSettingsModal } from './components/PrinterSettingsModal';
 import { AdminSettingsModal } from './components/AdminSettingsModal';
+import { InvoiceShareModal } from './components/InvoiceShareModal';
 import { OnlineOrdersModal } from './components/OnlineOrdersModal';
 import { KitchenDisplayModal } from './components/KitchenDisplayModal';
 import { LowStockBanner } from './components/LowStockBanner';
@@ -135,6 +137,7 @@ function App() {
   const [shiftSummaryOpen, setShiftSummaryOpen] = useState(false);
   const [activityLogOpen, setActivityLogOpen] = useState(false);
   const [printerOpen, setPrinterOpen] = useState(false);
+  const [invoiceShare, setInvoiceShare] = useState<{ sale: Sale; autoOpened: boolean } | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [onlineOrdersOpen, setOnlineOrdersOpen] = useState(false);
   const [kdsOpen, setKdsOpen] = useState(false);
@@ -478,6 +481,9 @@ function App() {
       setPaying(false);
       notify(`Sale #${saleId} completed — ${formatAmount(totals.grandTotal)}`);
       getPrinterSettings().then((printer) => {
+        if (shouldAutoSendInvoiceImage(sale, printer)) {
+          setInvoiceShare({ sale, autoOpened: true });
+        }
         if (!printer.autoPrint) return;
         setTimeout(() => {
           printReceipt(sale)
@@ -543,6 +549,7 @@ function App() {
       setExpensesOpen(false);
       setPinForSalesHistory(false);
       setSalesOpen(false);
+      setInvoiceShare(null);
       loggingOutRef.current = false;
     }
   }
@@ -826,23 +833,8 @@ function App() {
                     notify('Failed to reprint receipt.');
                   }
                 }}
-                onShare={async (sale) => {
-                  try {
-                    const { phone } = await shareReceipt(sale);
-                    await logAudit(
-                      'RECEIPT_SHARED',
-                      `Receipt for Order #${sale.id} shared${phone ? ` on WhatsApp (${phone})` : ''}`,
-                      session.username,
-                      sale.id,
-                    );
-                    notify(
-                      phone
-                        ? `Opening WhatsApp chat for +${phone}…`
-                        : `Sharing receipt for Order #${sale.id}…`,
-                    );
-                  } catch {
-                    notify('Failed to share receipt.');
-                  }
+                onShare={(sale) => {
+                  setInvoiceShare({ sale, autoOpened: false });
                 }}
               />
 
@@ -1227,6 +1219,16 @@ function App() {
             }
             setModifying(null);
           }}
+        />
+      )}
+
+      {invoiceShare && (
+        <InvoiceShareModal
+          sale={invoiceShare.sale}
+          autoOpened={invoiceShare.autoOpened}
+          username={session.username}
+          notify={notify}
+          onClose={() => setInvoiceShare(null)}
         />
       )}
 
