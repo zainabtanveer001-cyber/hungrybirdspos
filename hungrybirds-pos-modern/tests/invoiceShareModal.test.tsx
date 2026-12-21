@@ -57,9 +57,48 @@ describe('InvoiceShareModal SSR UI', () => {
     expect(html).toContain('+923001234567');
     expect(html).toContain('Copied — Ctrl+V in WhatsApp');
     expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
-    expect(html).toContain('Send on WhatsApp (Image)');
+    expect(html).toContain('Open Customer Chat (+923001234567)');
     expect(html).toContain('Download PNG');
     expect(html).toContain('Done');
+  });
+
+  it('renders auto-open chat status banners and walk-in WhatsApp fallback CTA', () => {
+    const openedHtml = renderToStaticMarkup(
+      <InvoiceShareModal
+        sale={sampleSale}
+        username="rehan919"
+        autoOpened
+        onClose={vi.fn()}
+        notify={vi.fn()}
+        initialState={{ image: fakeRendered, copied: true, loading: false, chatStatus: 'opened' }}
+      />,
+    );
+    expect(openedHtml).toContain('WhatsApp chat opened for');
+    expect(openedHtml).toContain('+923001234567');
+
+    const blockedHtml = renderToStaticMarkup(
+      <InvoiceShareModal
+        sale={sampleSale}
+        username="rehan919"
+        autoOpened
+        onClose={vi.fn()}
+        notify={vi.fn()}
+        initialState={{ image: fakeRendered, copied: true, loading: false, chatStatus: 'blocked' }}
+      />,
+    );
+    expect(blockedHtml).toContain('Browser blocked the automatic tab');
+
+    const walkInHtml = renderToStaticMarkup(
+      <InvoiceShareModal
+        sale={{ ...sampleSale, orderType: 'DINE_IN', deliveryInfo: undefined, customer: undefined }}
+        username="rehan919"
+        onClose={vi.fn()}
+        notify={vi.fn()}
+        initialState={{ image: { ...fakeRendered, phone: '' }, loading: false }}
+      />,
+    );
+    expect(walkInHtml).toContain('Send on WhatsApp (Image)');
+    expect(walkInHtml).not.toContain('Open Customer Chat');
   });
 
   it('renders loading, error, and preview-only states cleanly', () => {
@@ -97,6 +136,7 @@ describe('InvoiceShareModal SSR UI', () => {
       />,
     );
     expect(previewHtml).toContain('Invoice Image Preview');
+    expect(previewHtml).not.toContain('Open Customer Chat');
     expect(previewHtml).not.toContain('Send on WhatsApp (Image)');
   });
 });

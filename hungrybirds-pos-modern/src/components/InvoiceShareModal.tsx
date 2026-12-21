@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Download, Image as ImageIcon, MessageCircle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Download, Image as ImageIcon, MessageCircle, RefreshCw, Share2 } from 'lucide-react';
 import {
+  canNativeShareFiles,
   copyInvoiceImageToClipboard,
   downloadInvoiceImage,
   renderInvoiceImage,
@@ -15,6 +16,15 @@ import { logAudit } from '../lib/audit';
 import { Modal } from './Modal';
 import type { Sale } from '../lib/db/types';
 
+export type AutoChatStatus = 'idle' | 'opening' | 'opened' | 'blocked';
+
+export interface AutoInvoiceShareTask {
+  phone: string;
+  imagePromise: Promise<RenderedInvoiceImage>;
+  copyPromise: Promise<boolean>;
+  chatPromise: Promise<boolean>;
+}
+
 export interface InvoiceShareModalProps {
   sale: Sale;
   username: string;
@@ -22,6 +32,8 @@ export interface InvoiceShareModalProps {
   notify: (message: string) => void;
   /** True when opened automatically right after checkout for Delivery/Takeaway with phone. */
   autoOpened?: boolean;
+  /** Single-run pipeline started synchronously during billing to open the customer chat without popup blocking. */
+  autoShareTask?: AutoInvoiceShareTask;
   /** Optional settings override (e.g., live preview from Printer Settings). */
   settingsOverride?: PrinterSettings;
   /** Optional pre-rendered state for deterministic SSR tests. */
@@ -29,6 +41,7 @@ export interface InvoiceShareModalProps {
     loading?: boolean;
     error?: string;
     copied?: boolean;
+    chatStatus?: AutoChatStatus;
     image?: RenderedInvoiceImage;
   };
   /** Preview-only mode suppresses audit logging for sample orders. */
@@ -41,6 +54,7 @@ export function InvoiceShareModal({
   onClose,
   notify,
   autoOpened = false,
+  autoShareTask,
   settingsOverride,
   initialState,
   previewOnly = false,
@@ -49,11 +63,15 @@ export function InvoiceShareModal({
   const [loading, setLoading] = useState(initialState?.loading ?? !initialState?.image);
   const [error, setError] = useState(initialState?.error ?? '');
   const [copied, setCopied] = useState(Boolean(initialState?.copied));
+  const [chatStatus, setChatStatus] = useState<AutoChatStatus>(
+    initialState?.chatStatus ?? (autoShareTask ? 'opening' : 'idle'),
+  );
   const [sending, setSending] = useState(false);
 
   const orderNo = getSaleOrderNumber(sale) || `HBR-${sale.id ?? ''}`;
   const customerName = (sale.deliveryInfo?.name || sale.customer?.name || '').trim();
-  const sharePhone = rendered?.phone || getSaleSharePhone(sale);
+  const sharePhone = rendered?.phone || autoShareTask?.phone || getSaleSharePhone(sale);
+  const showMobileSheetButton = Boolean(sharePhone && rendered && canNativeShareFiles(rendered.file));
 
   async function buildImage(cancelledRef?: { cancelled: boolean }) {
     setLoading(true);
@@ -78,12 +96,63 @@ export function InvoiceShareModal({
   useEffect(() => {
     if (initialState) return;
     const ref = { cancelled: false };
+
+    if (autoShareTask) {
+      setLoading(true);
+      setError('');
+      setChatStatus('opening');
+      void (async () => {
+        try {
+          const img = await autoShareTask.imagePromise;
+          if (ref.cancelled) return;
+          setRendered(img);
+          setLoading(false);
+
+          const preCopied = await autoShareTask.copyPromise;
+          let finalCopied = preCopied;
+          if (!preCopied && !ref.cancelled) {
+            finalCopied = await copyInvoiceImageToClipboard(img.blob);
+          }
+          if (!ref.cancelled) setCopied(finalCopied);
+
+          const opened = await autoShareTask.chatPromise;
+          if (ref.cancelled) return;
+          setChatStatus(opened ? 'opened' : 'blocked');
+          if (opened) {
+            notify(
+              finalCopied
+                ? `WhatsApp chat opened for +${img.phone} — press Ctrl+V & Enter to send PNG.`
+                : `WhatsApp chat opened for +${img.phone} — copy or download PNG to send.`,
+            );
+            if (!previewOnly) {
+              await logAudit(
+                'RECEIPT_SHARED',
+                `PNG invoice chat auto-opened for Order #${orderNo} (${finalCopied ? 'clipboard_whatsapp' : 'chat_opened'}, ${img.phone})`,
+                username,
+                sale.id,
+              );
+            }
+          } else {
+            notify(`Pop-up blocked — tap "Open Customer Chat (+${img.phone})" below.`);
+          }
+        } catch (err) {
+          if (ref.cancelled) return;
+          setError(err instanceof Error ? err.message : 'Could not generate invoice image.');
+          setLoading(false);
+          setChatStatus('blocked');
+        }
+      })();
+      return () => {
+        ref.cancelled = true;
+      };
+    }
+
     void buildImage(ref);
     return () => {
       ref.cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sale]);
+  }, [sale, autoShareTask]);
 
   async function handleCopy() {
     if (!rendered) return;
@@ -98,7 +167,7 @@ export function InvoiceShareModal({
     notify(`Saved ${rendered.filename}`);
   }
 
-  async function handleSendWhatsApp(preferDirectChat = false) {
+  async function handleSendWhatsApp(preferDirectChat: boolean) {
     if (!rendered || sending) return;
     setSending(true);
     try {
@@ -106,12 +175,14 @@ export function InvoiceShareModal({
       if (result.mode === 'cancelled') return;
       if (result.mode === 'clipboard_whatsapp') {
         setCopied(true);
+        if (result.phone) setChatStatus('opened');
         notify(
           result.phone
             ? `Image copied! Paste (Ctrl+V) in +${result.phone} WhatsApp chat and hit Send.`
             : 'Image copied! Paste (Ctrl+V) into your WhatsApp chat and hit Send.',
         );
       } else if (result.mode === 'download_whatsapp') {
+        if (result.phone) setChatStatus('opened');
         notify(
           result.phone
             ? `PNG downloaded — attach it in +${result.phone} WhatsApp chat.`
@@ -146,11 +217,26 @@ export function InvoiceShareModal({
             <button
               type="button"
               disabled={loading || !rendered || sending}
-              onClick={() => void handleSendWhatsApp(false)}
+              onClick={() => void handleSendWhatsApp(Boolean(sharePhone))}
               className="w-full h-11 rounded-[10px] bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-45 transition"
             >
               <MessageCircle className="w-4 h-4" aria-hidden />
-              {sending ? 'Opening WhatsApp…' : 'Send on WhatsApp (Image)'}
+              {sending
+                ? 'Opening WhatsApp…'
+                : sharePhone
+                  ? `Open Customer Chat (+${sharePhone})`
+                  : 'Send on WhatsApp (Image)'}
+            </button>
+          )}
+          {!previewOnly && showMobileSheetButton && (
+            <button
+              type="button"
+              disabled={loading || !rendered || sending}
+              onClick={() => void handleSendWhatsApp(false)}
+              className="w-full h-10 rounded-[8px] border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 transition"
+            >
+              <Share2 className="w-3.5 h-3.5" aria-hidden />
+              Attach PNG via Phone Share Sheet
             </button>
           )}
           <div className="grid grid-cols-3 gap-2">
@@ -206,6 +292,32 @@ export function InvoiceShareModal({
           )}
         </div>
 
+        {!previewOnly && chatStatus === 'opening' && sharePhone && (
+          <div className="flex items-center gap-2 rounded-xl bg-[#eff6ff] border border-[#c7d9ff] px-3 py-2 text-xs text-[#1f35c4] font-medium">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden />
+            <span>Opening WhatsApp chat for +{sharePhone}…</span>
+          </div>
+        )}
+        {!previewOnly && chatStatus === 'opened' && sharePhone && (
+          <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900 font-medium">
+            <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden />
+            <span>
+              WhatsApp chat opened for <strong>+{sharePhone}</strong>. Paste (<strong>Ctrl+V</strong>) or attach the PNG to send.
+            </span>
+          </div>
+        )}
+        {!previewOnly && chatStatus === 'blocked' && sharePhone && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950 font-medium"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden />
+            <span>
+              Browser blocked the automatic tab — tap <strong>Open Customer Chat (+{sharePhone})</strong> below.
+            </span>
+          </div>
+        )}
+
         {loading ? (
           <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-[#526066]">
             <RefreshCw className="w-5 h-5 animate-spin text-[#2941e0]" aria-hidden />
@@ -235,7 +347,7 @@ export function InvoiceShareModal({
               />
             </div>
             <p className="text-[11px] text-[#526066] text-center">
-              Pure PNG invoice (no receipt text). On desktop, press <strong>Ctrl+V</strong> → <strong>Enter</strong> in WhatsApp; on mobile, pick WhatsApp from the Share sheet.
+              Pure PNG invoice (no receipt text). On desktop, press <strong>Ctrl+V</strong> → <strong>Enter</strong> in the opened chat; on mobile, attach the PNG or use Share Sheet.
             </p>
           </div>
         ) : null}

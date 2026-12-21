@@ -964,10 +964,178 @@ export function openCustomerWhatsAppChat(phone?: string): void {
   window.open(buildWhatsAppChatOnlyUrl(phone), '_blank', 'noopener');
 }
 
+export interface PendingClipboardCopy {
+  writePromise: Promise<boolean>;
+  resolve: (blob: Blob) => void;
+  cancel: () => void;
+}
+
+/**
+ * Starts a deferred PNG clipboard write synchronously inside a user click gesture
+ * (using `ClipboardItem({ 'image/png': Promise<Blob> })`) so the write stays authorized
+ * even if a WhatsApp tab opens immediately afterwards and takes focus.
+ */
+export function createPendingClipboardImageCopy(): PendingClipboardCopy {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+    return {
+      writePromise: Promise.resolve(false),
+      resolve: () => {},
+      cancel: () => {},
+    };
+  }
+
+  let settled = false;
+  let resolveBlob: (blob: Blob) => void = () => {};
+  let rejectBlob: (reason?: unknown) => void = () => {};
+
+  const blobPromise = new Promise<Blob>((resolve, reject) => {
+    resolveBlob = resolve;
+    rejectBlob = reject;
+  });
+
+  // Prevent unhandled rejection if canceled before ClipboardItem consumes the promise.
+  blobPromise.catch(() => {});
+
+  let writePromise: Promise<boolean>;
+  try {
+    const item = new ClipboardItem({ 'image/png': blobPromise });
+    writePromise = navigator.clipboard.write([item]).then(
+      () => true,
+      () => false,
+    );
+  } catch {
+    return {
+      writePromise: Promise.resolve(false),
+      resolve: () => {},
+      cancel: () => {},
+    };
+  }
+
+  return {
+    writePromise,
+    resolve(blob: Blob) {
+      if (settled) return;
+      settled = true;
+      resolveBlob(blob);
+    },
+    cancel() {
+      if (settled) return;
+      settled = true;
+      rejectBlob(new Error('Cancelled'));
+    },
+  };
+}
+
+/**
+ * Synchronously opens a placeholder tab during the billing click gesture so browsers
+ * do not block opening the customer's WhatsApp chat after async DB/canvas work finishes.
+ * Uses DOM APIs (`textContent`) only so untrusted strings are never parsed as HTML.
+ */
+export function openPendingWhatsAppTab(phone?: string): Window | null {
+  if (typeof window === 'undefined' || typeof window.open !== 'function') return null;
+  let popup: Window | null = null;
+  try {
+    popup = window.open('about:blank', '_blank');
+  } catch {
+    return null;
+  }
+  if (!popup) return null;
+
+  try {
+    const doc = popup.document;
+    if (doc && doc.body) {
+      doc.title = 'Opening WhatsApp…';
+      const body = doc.body;
+      body.style.margin = '0';
+      body.style.minHeight = '100vh';
+      body.style.display = 'flex';
+      body.style.alignItems = 'center';
+      body.style.justifyContent = 'center';
+      body.style.background = '#eff4ff';
+      body.style.fontFamily = '"Segoe UI", Arial, sans-serif';
+      body.style.padding = '24px';
+
+      const card = doc.createElement('div');
+      card.style.maxWidth = '420px';
+      card.style.width = '100%';
+      card.style.background = '#ffffff';
+      card.style.border = '1px solid #d6e4ff';
+      card.style.borderTop = '6px solid #2941e0';
+      card.style.borderRadius = '16px';
+      card.style.padding = '28px 24px';
+      card.style.textAlign = 'center';
+
+      const heading = doc.createElement('h1');
+      heading.textContent = 'Opening WhatsApp Chat…';
+      heading.style.margin = '0 0 8px';
+      heading.style.fontSize = '20px';
+      heading.style.color = '#000524';
+
+      const msg = doc.createElement('p');
+      const clean = phone ? `+${phone.replace(/^\+/, '')}` : 'customer';
+      msg.textContent = `Preparing PNG invoice for ${clean}. You will be redirected automatically in a moment.`;
+      msg.style.margin = '0';
+      msg.style.fontSize = '14px';
+      msg.style.lineHeight = '1.5';
+      msg.style.color = '#526066';
+
+      card.appendChild(heading);
+      card.appendChild(msg);
+      body.innerHTML = '';
+      body.appendChild(card);
+    }
+  } catch {
+    // Ignore cross-origin/restricted document errors on mock or mobile WebView tabs.
+  }
+  return popup;
+}
+
+/** Navigates a previously opened placeholder tab to the customer's direct chat-only WhatsApp URL. */
+export function navigatePendingWhatsAppTab(popup: Window | null, phone?: string): boolean {
+  if (!popup || popup.closed) return false;
+  const url = buildWhatsAppChatOnlyUrl(phone);
+  try {
+    if (popup.location && typeof popup.location.replace === 'function') {
+      popup.location.replace(url);
+    } else if (popup.location) {
+      popup.location.href = url;
+    } else {
+      return false;
+    }
+    try {
+      popup.opener = null;
+    } catch {
+      // Some environments expose opener as read-only.
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function closePendingWhatsAppTab(popup: Window | null): void {
+  if (!popup || popup.closed) return;
+  try {
+    popup.close();
+  } catch {
+    // Ignore close errors.
+  }
+}
+
+export function canNativeShareFiles(file: File): boolean {
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  if (!nav?.share || typeof nav.canShare !== 'function') return false;
+  try {
+    return nav.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Shares the pure PNG invoice image without any text receipt body:
- * - Mobile / Web Share Level 2: opens native OS share sheet with the PNG `File`.
- * - Desktop: copies PNG image to clipboard (or downloads PNG if clipboard is blocked)
+ * - Mobile / Web Share Level 2: opens native OS share sheet with the PNG `File` unless `preferDirectChat` is set.
+ * - Desktop (or `preferDirectChat: true`): copies PNG image to clipboard (or downloads PNG if clipboard is blocked)
  *   and opens the customer's direct WhatsApp chat (`api.whatsapp.com/send?phone=92...`).
  */
 export async function shareInvoiceImage(
@@ -976,17 +1144,7 @@ export async function shareInvoiceImage(
   opts?: { preferDirectChat?: boolean },
 ): Promise<InvoiceShareResult> {
   const nav = typeof navigator !== 'undefined' ? navigator : undefined;
-  const canShareFiles =
-    !opts?.preferDirectChat &&
-    Boolean(nav?.share) &&
-    typeof nav?.canShare === 'function' &&
-    (() => {
-      try {
-        return nav.canShare!({ files: [rendered.file] });
-      } catch {
-        return false;
-      }
-    })();
+  const canShareFiles = !opts?.preferDirectChat && canNativeShareFiles(rendered.file);
 
   if (canShareFiles && nav?.share) {
     try {

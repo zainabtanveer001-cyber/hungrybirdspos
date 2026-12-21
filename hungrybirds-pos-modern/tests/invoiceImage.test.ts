@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildInvoiceFilename,
   buildInvoiceImageModel,
+  closePendingWhatsAppTab,
+  createPendingClipboardImageCopy,
+  navigatePendingWhatsAppTab,
+  openPendingWhatsAppTab,
   shareInvoiceImage,
   shouldAutoSendInvoiceImage,
 } from '../src/lib/invoiceImage';
@@ -268,5 +272,110 @@ describe('PNG invoice image helpers', () => {
     expect(linkMock.download).toBe('hungrybirds-invoice-HBR-88.png');
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(openSpy).toHaveBeenCalledWith('https://api.whatsapp.com/send?phone=923001234567', '_blank', 'noopener');
+  });
+
+  it('bypasses native mobile share sheet when preferDirectChat is true to open that customer chat directly', async () => {
+    const shareSpy = vi.fn(async () => undefined);
+    const writeSpy = vi.fn(async () => undefined);
+    const openSpy = vi.fn();
+    class FakeClipboardItem {
+      data: Record<string, Blob>;
+      constructor(data: Record<string, Blob>) {
+        this.data = data;
+      }
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    vi.stubGlobal('navigator', {
+      share: shareSpy,
+      canShare: () => true,
+      clipboard: { write: writeSpy },
+    });
+    vi.stubGlobal('window', { open: openSpy });
+
+    const rendered = makeFakeRendered('923001234567');
+    const res = await shareInvoiceImage(deliverySale, rendered, { preferDirectChat: true });
+
+    expect(res).toEqual({ mode: 'clipboard_whatsapp', phone: '923001234567', copied: true });
+    expect(shareSpy).not.toHaveBeenCalled();
+    expect(openSpy).toHaveBeenCalledWith('https://api.whatsapp.com/send?phone=923001234567', '_blank', 'noopener');
+  });
+
+  it('opens, safely populates, navigates, and closes a pending WhatsApp chat tab', () => {
+    const replaceSpy = vi.fn();
+    const closeSpy = vi.fn();
+    const createdNodes: Array<{ tag: string; textContent: string; children: unknown[]; style: Record<string, string> }> = [];
+    const fakeBody = {
+      style: {} as Record<string, string>,
+      innerHTML: 'old',
+      children: [] as unknown[],
+      appendChild(node: unknown) {
+        this.children.push(node);
+      },
+    };
+    const fakeDoc = {
+      title: '',
+      body: fakeBody,
+      createElement(tag: string) {
+        const node = {
+          tag,
+          textContent: '',
+          children: [] as unknown[],
+          style: {} as Record<string, string>,
+          appendChild(child: unknown) {
+            this.children.push(child);
+          },
+        };
+        createdNodes.push(node);
+        return node;
+      },
+    };
+    const fakePopup = {
+      closed: false,
+      opener: {} as unknown,
+      document: fakeDoc,
+      location: { replace: replaceSpy, href: 'about:blank' },
+      close: closeSpy,
+    };
+    vi.stubGlobal('window', { open: vi.fn(() => fakePopup) });
+
+    const popup = openPendingWhatsAppTab('923001234567');
+    expect(popup).toBe(fakePopup);
+    expect(fakeDoc.title).toContain('WhatsApp');
+    expect(createdNodes.some((n) => n.textContent.includes('+923001234567'))).toBe(true);
+
+    expect(navigatePendingWhatsAppTab(popup, '0300-1234567')).toBe(true);
+    expect(replaceSpy).toHaveBeenCalledWith('https://api.whatsapp.com/send?phone=923001234567');
+    expect(fakePopup.opener).toBeNull();
+
+    closePendingWhatsAppTab(popup);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    expect(navigatePendingWhatsAppTab(null, '03001234567')).toBe(false);
+    fakePopup.closed = true;
+    expect(navigatePendingWhatsAppTab(fakePopup as unknown as Window, '03001234567')).toBe(false);
+  });
+
+  it('supports deferred ClipboardItem promise writes and clean cancellation', async () => {
+    const writeSpy = vi.fn(async (items: Array<{ data: Record<string, Promise<Blob>> }>) => {
+      const resolved = await items[0].data['image/png'];
+      expect(resolved.type).toBe('image/png');
+    });
+    class FakeClipboardItem {
+      data: Record<string, Promise<Blob>>;
+      constructor(data: Record<string, Promise<Blob>>) {
+        this.data = data;
+      }
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    vi.stubGlobal('navigator', { clipboard: { write: writeSpy } });
+
+    const pending = createPendingClipboardImageCopy();
+    pending.resolve(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+    expect(await pending.writePromise).toBe(true);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+
+    const rejectedCopy = createPendingClipboardImageCopy();
+    rejectedCopy.cancel();
+    expect(await rejectedCopy.writePromise).toBe(false);
   });
 });

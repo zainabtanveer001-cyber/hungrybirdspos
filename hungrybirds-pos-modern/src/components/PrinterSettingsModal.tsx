@@ -608,11 +608,11 @@ export function PrinterSettingsModal({ username, notify, preview, onClose }: {
                   onChange={(e) => setSettings({ ...settings, autoSendImageInvoice: e.target.checked })}
                   className="rounded border-gray-300 text-[#2941e0] focus:ring-[#2941e0]"
                 />
-                Auto-open PNG image invoice for Delivery &amp; Takeaway (with phone #)
+                Auto-open customer WhatsApp chat &amp; PNG invoice for Delivery &amp; Takeaway (with phone #)
               </label>
               <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
                 <p className="text-[11px] text-[#526066]">
-                  Browser copies PNG &amp; opens WhatsApp chat on desktop, or shares image file on mobile (no receipt text).
+                  Opens the customer&rsquo;s direct WhatsApp chat right after billing and prepares the PNG invoice image (no receipt text).
                 </p>
                 <button
                   type="button"

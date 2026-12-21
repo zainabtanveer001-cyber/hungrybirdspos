@@ -34,9 +34,17 @@ import { holdOrder } from './lib/held';
 import { deriveOnlineOrderCharges, setOrderStatus } from './lib/onlineOrders';
 import { formatAmount } from './lib/format';
 import { MIN_DELIVERY_ORDER, recordSale, reopenSale, verifyStock } from './lib/sales';
-import { printReceipt } from './lib/receipt';
-import { shouldAutoSendInvoiceImage } from './lib/invoiceImage';
-import { getPrinterSettings, restorePrinterDevice } from './lib/printer';
+import { getSaleSharePhone, printReceipt } from './lib/receipt';
+import {
+  closePendingWhatsAppTab,
+  createPendingClipboardImageCopy,
+  navigatePendingWhatsAppTab,
+  openPendingWhatsAppTab,
+  renderInvoiceImage,
+  shouldAutoSendInvoiceImage,
+} from './lib/invoiceImage';
+import { getPrinterSettings, PRINTER_SETTINGS_KEY, restorePrinterDevice } from './lib/printer';
+import type { PrinterSettings } from './lib/printer';
 import {
   PIN_PROTECTED_SCREENS,
   getPinPromptForScreen,
@@ -73,6 +81,7 @@ import { ActivityLogModal } from './components/ActivityLogModal';
 import { PrinterSettingsModal } from './components/PrinterSettingsModal';
 import { AdminSettingsModal } from './components/AdminSettingsModal';
 import { InvoiceShareModal } from './components/InvoiceShareModal';
+import type { AutoInvoiceShareTask } from './components/InvoiceShareModal';
 import { OnlineOrdersModal } from './components/OnlineOrdersModal';
 import { KitchenDisplayModal } from './components/KitchenDisplayModal';
 import { LowStockBanner } from './components/LowStockBanner';
@@ -116,6 +125,9 @@ function App() {
   const [pickingGroupId, setPickingGroupId] = useState<string | null>(null);
   const modifierLibrary = useLive(() => getModifierLibrary(), []) ?? [];
   const menuItems = useLive(() => db.menu.toArray(), []) ?? [];
+  const storedPrinterRow = useLive(() => db.settings.get(PRINTER_SETTINGS_KEY), []);
+  const autoSendImageEnabled =
+    (storedPrinterRow?.value as Partial<PrinterSettings> | undefined)?.autoSendImageInvoice !== false;
   const [paying, setPaying] = useState(false);
   const [instantPriceFocusId, setInstantPriceFocusId] = useState<string | null | undefined>(undefined);
   const [navOpen, setNavOpen] = useState(false);
@@ -137,7 +149,11 @@ function App() {
   const [shiftSummaryOpen, setShiftSummaryOpen] = useState(false);
   const [activityLogOpen, setActivityLogOpen] = useState(false);
   const [printerOpen, setPrinterOpen] = useState(false);
-  const [invoiceShare, setInvoiceShare] = useState<{ sale: Sale; autoOpened: boolean } | null>(null);
+  const [invoiceShare, setInvoiceShare] = useState<{
+    sale: Sale;
+    autoOpened: boolean;
+    autoShareTask?: AutoInvoiceShareTask;
+  } | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [onlineOrdersOpen, setOnlineOrdersOpen] = useState(false);
   const [kdsOpen, setKdsOpen] = useState(false);
@@ -425,6 +441,23 @@ function App() {
       customer.phone?.trim() || customer.name?.trim() || customer.address?.trim() ? customer : undefined;
     const persistedDiscountPercent = storedDiscountPercent(charges);
 
+    // Reserve the clipboard image promise & WhatsApp tab synchronously inside the billing click gesture
+    // so popup blockers allow redirecting straight into the customer's chat right after checkout.
+    const preSalePhone = getSaleSharePhone({
+      customer: saleCustomer,
+      deliveryInfo: charges.orderType === 'DELIVERY' ? saleCustomer : undefined,
+    });
+    const willAutoOpenChat = shouldAutoSendInvoiceImage(
+      {
+        orderType: charges.orderType,
+        customer: saleCustomer,
+        deliveryInfo: charges.orderType === 'DELIVERY' ? saleCustomer : undefined,
+      },
+      { autoSendImageInvoice: autoSendImageEnabled },
+    );
+    const pendingCopy = willAutoOpenChat ? createPendingClipboardImageCopy() : null;
+    const pendingPopup = willAutoOpenChat ? openPendingWhatsAppTab(preSalePhone) : null;
+
     try {
       const saleId = await recordSale({
         items: cart,
@@ -480,8 +513,45 @@ function App() {
       resetOrder();
       setPaying(false);
       notify(`Sale #${saleId} completed — ${formatAmount(totals.grandTotal)}`);
-      getPrinterSettings().then((printer) => {
-        if (shouldAutoSendInvoiceImage(sale, printer)) {
+      const printerPromise = getPrinterSettings();
+      if (willAutoOpenChat && preSalePhone) {
+        const imagePromise = printerPromise.then((printer) => {
+          if (!shouldAutoSendInvoiceImage(sale, printer)) {
+            setInvoiceShare(null);
+            throw new Error('Auto-send image invoice disabled.');
+          }
+          return renderInvoiceImage(sale, printer);
+        });
+        const copyPromise = imagePromise.then(
+          async (img) => {
+            pendingCopy?.resolve(img.blob);
+            if (!pendingCopy) return false;
+            // Give Chromium/Safari a brief window to finish the clipboard write before tab redirect.
+            return await Promise.race([
+              pendingCopy.writePromise,
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1200)),
+            ]);
+          },
+          () => {
+            pendingCopy?.cancel();
+            return false;
+          },
+        );
+        const chatPromise = Promise.all([imagePromise, copyPromise]).then(
+          ([img]) => navigatePendingWhatsAppTab(pendingPopup, img.phone || preSalePhone),
+          () => {
+            closePendingWhatsAppTab(pendingPopup);
+            return false;
+          },
+        );
+        setInvoiceShare({
+          sale,
+          autoOpened: true,
+          autoShareTask: { phone: preSalePhone, imagePromise, copyPromise, chatPromise },
+        });
+      }
+      printerPromise.then((printer) => {
+        if (!willAutoOpenChat && shouldAutoSendInvoiceImage(sale, printer)) {
           setInvoiceShare({ sale, autoOpened: true });
         }
         if (!printer.autoPrint) return;
@@ -497,6 +567,8 @@ function App() {
         }, 300);
       });
     } catch (err) {
+      pendingCopy?.cancel();
+      closePendingWhatsAppTab(pendingPopup);
       console.error('Sale failed:', err);
       notify('Failed to process sale. Please try again.');
     }
@@ -1226,6 +1298,7 @@ function App() {
         <InvoiceShareModal
           sale={invoiceShare.sale}
           autoOpened={invoiceShare.autoOpened}
+          autoShareTask={invoiceShare.autoShareTask}
           username={session.username}
           notify={notify}
           onClose={() => setInvoiceShare(null)}
