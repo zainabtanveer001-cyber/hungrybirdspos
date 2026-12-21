@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 62 (Auto-Open Customer Direct WhatsApp Chat Right After Billing)
+- **Current Phase:** Phase 3 Complete — Slice 63 (Owner-Only Shift Archive Edit with Total Sales Management, Delete with Synced Tombstones & Duplicate Detection)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-21
+- **Last Updated:** 2026-12-22
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -229,11 +229,16 @@
   - **Gesture-Safe Auto-Open & Deferred PNG Clipboard (`src/lib/invoiceImage.ts`, `src/App.tsx`):** Subscribed `App.tsx` to live `printerSettings` so billing knows `autoSendImageInvoice` synchronously inside `complete()`, registered `createPendingClipboardImageCopy()` (`ClipboardItem({ 'image/png': Promise<Blob> })`) and opened a DOM-safe placeholder tab via `openPendingWhatsAppTab()` before the first `await` to avoid popup blockers, redirected the tab directly to the customer's chat-only WhatsApp URL (`navigatePendingWhatsAppTab()` → `https://api.whatsapp.com/send?phone=92...` with zero `text=`) once the PNG renders, and cleaned up on failure.
   - **Direct Customer Chat Routing & Status Feedback (`src/components/InvoiceShareModal.tsx`, `src/components/PrinterSettingsModal.tsx`):** Added single-run `autoShareTask` consumption (avoiding double canvas rendering), `opening`/`opened`/`blocked` chat status banners, `Open Customer Chat (+92...)` primary CTA (`preferDirectChat: true` so mobile also opens that exact customer's chat instead of the generic share sheet), optional secondary `Attach PNG via Phone Share Sheet` mobile button, and updated Printer Settings helper copy.
   - Added 4 regression tests across `tests/invoiceImage.test.ts` (10 total) and `tests/invoiceShareModal.test.tsx` (3 total).
+- **Slice 63 — Owner-Only Shift Archive Edit (with Total Sales Management), Delete with Synced Tombstones & Duplicate Detection:**
+  - **Synced Tombstones & Edit Precedence (`src/lib/syncMap.ts`, `src/lib/sync.ts`):** Added `deletedClosedShiftIds` (`SYNCED_SETTING_KEYS`, `NON_DELETABLE_SETTING_KEYS`, `SHIFT_SETTING_KEYS`) with `parseDeletedClosedShiftIds()` and `mergeDeletedClosedShiftIds()`; upgraded `mergeClosedShiftReports()` so newer `updatedAt` edits always win over older/richer snapshots and tombstoned IDs are permanently excluded; sorted `deletedClosedShiftIds` before `closedShiftReports` in `pullCollection('tableOrders')` and updated `reconcilePulledShiftSettings()` to push tombstones and newer edits across devices without resurrecting deleted duplicates.
+  - **Duplicate Detection, Edit & Total Sales Recalculation (`src/lib/shift.ts`):** Added `canManageClosedShifts()` (`OWNER` only), `findDuplicateClosedShiftIds()` (flags probable duplicate windows/totals without falsely flagging empty shifts on different days), `recalculateShiftTotalsFromSales()` (recomputes `totalSales`, `orderCount`, `netCash`, `cardCollected`, `onlineCollected`, channel totals, discounts, customers, expected drawer cash, variance, and profit from linked orders), `updateClosedShift()` (editable `totalSales`, `orderCount`, `netCash`, `cardCollected`, `onlineCollected`, `openingCash`, `countedCash`, `startedAt`, `closedAt`, `openedBy`, `closedBy`, and `note` with automatic expected-cash/variance/profit updates and `SHIFT_EDIT` audit log), and `deleteClosedShift()` (writes synced tombstone first, removes only the archive entry, never deletes orders or customers, logs `SHIFT_DELETE`).
+  - **Owner-Only Shift Archive UI (`src/components/ClosedShiftEditForm.tsx`, `src/components/ShiftSummaryModal.tsx`, `src/components/ClosedShiftDetailView.tsx`):** Added inline `Edit` and 2-step `Delete` controls (visible strictly to `OWNER`, zero nested modals, zero `window.confirm()`), live `Archived total:` sales & order summary updating immediately when duplicates are removed or edited, amber `Possible duplicate` badges/banners, `Edited` labels, and a full `ClosedShiftEditForm` with 1-click `Recalculate from orders`, editable sales/tenders/drawer inputs, and live expected-cash/variance/profit previews.
+  - Added 7 regression tests across `tests/shiftManage.test.ts` (5), `tests/shiftArchiveUi.test.tsx` (+1), and `tests/shiftCrossDeviceSync.test.ts` (+1 2-device tombstone & total-sales edit sync test).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **62 passed (62)** test files, **328 passed (328)** tests (`16.52s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `3.10s`).
-- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `172` files).
+- `cd hungrybirds-pos-modern && npm test` → **63 passed (63)** test files, **335 passed (335)** tests (`22.67s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `3.44s`).
+- `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `174` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
 - **Live Browser QA:** Prior Slice 8 pass (`1366×768` & `390×844`) had **0** console errors; post-Slice 11 multi-width check (`375px` / `768px` / `1280px`) is pending Chrome remote debugging.
