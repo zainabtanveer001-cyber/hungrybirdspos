@@ -1,9 +1,394 @@
 import { db } from './db';
 import { logAudit } from './audit';
+import { formatWeightShort } from './cart';
+import { formatAmount } from './format';
 import { STATUS_LABEL, setOrderStatus } from './onlineOrders';
-import { isActiveSale } from './orderSearch';
+import { getSaleOrderNumber, isActiveSale } from './orderSearch';
+import { allocateSaleRefundsByMethod } from './shift';
 import { pushOrder } from './sync';
-import type { Delivery, OnlineOrder, OnlineOrderStatus, Sale } from './db/types';
+import type { CartItem, Delivery, DeliveryStatus, OnlineOrder, OnlineOrderStatus, Sale, UserRole } from './db/types';
+
+export const DELIVERY_ETA_PRESETS = ['15 mins', '25 mins', '35 mins', '45 mins'] as const;
+export const PENDING_DELAY_MINUTES = 20;
+export const OVERDUE_DELAY_MINUTES = 45;
+
+export type DeliveryStatusTab = 'ALL' | DeliveryStatus;
+export type DeliveryTimeFilter = 'all' | 'shift' | 'today';
+
+export interface DeliveryPaymentInfo {
+  modeLabel: string;
+  paymentSummary: string;
+  isPrepaid: boolean;
+  hasCod: boolean;
+  codAmount: number;
+  codCollected: boolean;
+  codPending: boolean;
+}
+
+export interface DeliveryTimingInfo {
+  elapsedMinutes: number;
+  elapsedLabel: string;
+  urgency: 'ok' | 'amber' | 'red';
+  etaExceeded: boolean;
+  orderedAtLabel: string;
+  dispatchedAtLabel?: string;
+  completedAtLabel?: string;
+}
+
+export interface DeliveryItemPreview {
+  totalItems: number;
+  previewLabels: string[];
+  remainingCount: number;
+  items: CartItem[];
+}
+
+export interface EnrichedDeliveryRow {
+  delivery: Delivery;
+  sale?: Sale;
+  onlineOrder?: OnlineOrder;
+  orderTotal: number | null;
+  orderCode: string;
+  isWebsiteOrder: boolean;
+  payment: DeliveryPaymentInfo;
+  timing: DeliveryTimingInfo;
+  itemPreview: DeliveryItemPreview;
+}
+
+export interface DeliverySummaryStats {
+  pendingCount: number;
+  activeCount: number;
+  completedCount: number;
+  delayedCount: number;
+  codPendingCount: number;
+  codPendingAmount: number;
+  totalSales: number;
+  totalDeliveryCharges: number;
+}
+
+function roundTwo(value: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+function formatDurationLabel(minutes: number): string {
+  const clean = Math.max(0, Math.floor(minutes));
+  if (clean < 1) return '< 1m';
+  if (clean < 60) return `${clean}m`;
+  const hours = Math.floor(clean / 60);
+  const rem = clean % 60;
+  return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
+}
+
+function formatClockLabel(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** Only the Owner may delete completed delivery archive entries. */
+export function canDeleteDelivery(role?: UserRole | string): boolean {
+  return role === 'OWNER';
+}
+
+/** Extracts the first positive minute estimate from strings like `"25 mins"`, `"30m"`, or `"45"`. */
+export function parseEtaMinutes(eta?: string | null): number | null {
+  if (!eta) return null;
+  const match = /(\d+(?:\.\d+)?)/.exec(String(eta));
+  if (!match) return null;
+  const val = Math.round(Number(match[1]));
+  if (!Number.isFinite(val) || val <= 0 || val > 600) return null;
+  return val;
+}
+
+/** Resolves payment mode, prepaid status, and net Cash-on-Delivery (COD) amount for a delivery order. */
+export function resolveDeliveryPaymentInfo(
+  delivery: Delivery,
+  sale?: Sale,
+  onlineOrder?: OnlineOrder,
+): DeliveryPaymentInfo {
+  const codCollected = Boolean(delivery.codCollected);
+  const orderTotal = resolveDeliveryOrderTotal(delivery, sale, onlineOrder);
+  const payments = sale?.payments ?? [];
+
+  if (payments.length === 0) {
+    if (orderTotal !== null && orderTotal > 0) {
+      const codAmount = roundTwo(orderTotal);
+      return {
+        modeLabel: 'Cash',
+        paymentSummary: 'Cash',
+        isPrepaid: false,
+        hasCod: true,
+        codAmount,
+        codCollected,
+        codPending: !codCollected,
+      };
+    }
+    return {
+      modeLabel: 'Unknown',
+      paymentSummary: 'Payment not recorded',
+      isPrepaid: false,
+      hasCod: false,
+      codAmount: 0,
+      codCollected,
+      codPending: false,
+    };
+  }
+
+  let cashTotal = 0;
+  let cardTotal = 0;
+  let onlineTotal = 0;
+  for (const p of payments) {
+    const amt = Math.max(0, Number(p.amount) || 0);
+    if (p.method === 'Card') cardTotal = roundTwo(cardTotal + amt);
+    else if (p.method === 'Online') onlineTotal = roundTwo(onlineTotal + amt);
+    else cashTotal = roundTwo(cashTotal + amt);
+  }
+
+  const refunds = sale ? allocateSaleRefundsByMethod(sale) : { cashRefunded: 0, cardRefunded: 0, onlineRefunded: 0 };
+  const netCash = roundTwo(Math.max(0, cashTotal - refunds.cashRefunded));
+  const activeMethods: string[] = [];
+  if (cashTotal > 0) activeMethods.push('Cash');
+  if (cardTotal > 0) activeMethods.push('Card');
+  if (onlineTotal > 0) activeMethods.push('Online');
+
+  const modeLabel = activeMethods.length > 1 ? 'Split' : activeMethods[0] ?? 'Unknown';
+  const parts: string[] = [];
+  if (cashTotal > 0) parts.push(`Cash ${formatAmount(netCash)}`);
+  if (cardTotal > 0) parts.push(`Card ${formatAmount(roundTwo(Math.max(0, cardTotal - refunds.cardRefunded)))}`);
+  if (onlineTotal > 0) parts.push(`Online ${formatAmount(roundTwo(Math.max(0, onlineTotal - refunds.onlineRefunded)))}`);
+  const paymentSummary = activeMethods.length === 1 ? activeMethods[0] : parts.join(' + ') || 'Payment not recorded';
+
+  const hasCod = netCash > 0;
+  const isPrepaid = activeMethods.length > 0 && !hasCod;
+
+  return {
+    modeLabel,
+    paymentSummary,
+    isPrepaid,
+    hasCod,
+    codAmount: netCash,
+    codCollected,
+    codPending: hasCod && !codCollected,
+  };
+}
+
+/** Computes live elapsed minutes, overdue urgency, and formatted timeline timestamps for a delivery. */
+export function computeDeliveryTiming(delivery: Delivery, nowMs: number = Date.now()): DeliveryTimingInfo {
+  const startMs = Date.parse(delivery.createdAt);
+  const pickedMs = delivery.pickedAt ? Date.parse(delivery.pickedAt) : Number.NaN;
+  const completedMs = delivery.completedAt ? Date.parse(delivery.completedAt) : Number.NaN;
+
+  const endMs =
+    delivery.status === 'COMPLETED' && Number.isFinite(completedMs) ? completedMs : nowMs;
+  const elapsedMinutes = Number.isFinite(startMs)
+    ? Math.max(0, Math.floor((endMs - startMs) / 60_000))
+    : 0;
+  const elapsedLabel = formatDurationLabel(elapsedMinutes);
+
+  let urgency: 'ok' | 'amber' | 'red' = 'ok';
+  let etaExceeded = false;
+
+  if (delivery.status === 'PENDING') {
+    if (elapsedMinutes > OVERDUE_DELAY_MINUTES) urgency = 'red';
+    else if (elapsedMinutes > PENDING_DELAY_MINUTES) urgency = 'amber';
+  } else if (delivery.status === 'ACTIVE') {
+    const etaMinutes = parseEtaMinutes(delivery.eta);
+    const sinceDispatchMinutes = Number.isFinite(pickedMs)
+      ? Math.max(0, Math.floor((nowMs - pickedMs) / 60_000))
+      : elapsedMinutes;
+    etaExceeded = etaMinutes !== null && sinceDispatchMinutes > etaMinutes;
+    if (elapsedMinutes > OVERDUE_DELAY_MINUTES || etaExceeded) urgency = 'red';
+    else if (elapsedMinutes > PENDING_DELAY_MINUTES) urgency = 'amber';
+  }
+
+  return {
+    elapsedMinutes,
+    elapsedLabel,
+    urgency,
+    etaExceeded,
+    orderedAtLabel: formatClockLabel(delivery.createdAt) ?? '—',
+    dispatchedAtLabel: formatClockLabel(delivery.pickedAt),
+    completedAtLabel: formatClockLabel(delivery.completedAt),
+  };
+}
+
+/** Builds a clean top-3 items preview plus the full items array for expandable delivery details. */
+export function buildDeliveryItemPreview(sale?: Sale, onlineOrder?: OnlineOrder): DeliveryItemPreview {
+  const items = sale?.items?.length ? sale.items : onlineOrder?.items ?? [];
+  const previewLabels = items.slice(0, 3).map((item) => {
+    if (item.weightKg && item.weightKg > 0) {
+      return `${formatWeightShort(item.weightKg)} ${item.name}`;
+    }
+    return `${item.qty}× ${item.name}`;
+  });
+  return {
+    totalItems: items.length,
+    previewLabels,
+    remainingCount: Math.max(0, items.length - 3),
+    items,
+  };
+}
+
+/** Builds a Google Maps search URL for a customer delivery address. */
+export function buildGoogleMapsSearchUrl(address?: string): string | null {
+  const clean = (address || '').trim();
+  if (!clean) return null;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(clean)}`;
+}
+
+/** Builds a `tel:` link if the phone string contains at least 7 digits. */
+export function buildTelHref(phone?: string): string | null {
+  const trimmed = (phone || '').trim();
+  if (!trimmed) return null;
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 7) return null;
+  return `tel:${hasPlus ? '+' : ''}${digits}`;
+}
+
+/** Returns up to 15 unique recent rider names ordered newest-first for quick dispatch autocomplete. */
+export function extractRecentRiders(deliveries: readonly Delivery[]): string[] {
+  const sorted = [...deliveries].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const seen = new Set<string>();
+  const riders: string[] = [];
+  for (const d of sorted) {
+    const name = (d.assignedTo || d.riderName || '').trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    riders.push(name);
+    if (riders.length >= 15) break;
+  }
+  return riders;
+}
+
+/** Filters enriched delivery rows by search query, status tab, and time window (sorted newest-first). */
+export function filterDeliveries(
+  rows: readonly EnrichedDeliveryRow[],
+  opts: {
+    query?: string;
+    statusTab?: DeliveryStatusTab;
+    timeFilter?: DeliveryTimeFilter;
+    shiftStartIso?: string;
+    nowMs?: number;
+  } = {},
+): EnrichedDeliveryRow[] {
+  const q = (opts.query || '').trim().toLowerCase();
+  const qDigits = q.replace(/\D/g, '');
+  const statusTab = opts.statusTab ?? 'ALL';
+  const timeFilter = opts.timeFilter ?? 'all';
+  const nowDate = new Date(opts.nowMs ?? Date.now());
+
+  let floorMs = Number.NaN;
+  if (timeFilter === 'today') {
+    floorMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  } else if (timeFilter === 'shift' && opts.shiftStartIso) {
+    const parsed = Date.parse(opts.shiftStartIso);
+    if (Number.isFinite(parsed)) floorMs = parsed;
+  }
+
+  return rows
+    .filter((row) => {
+      if (statusTab !== 'ALL' && row.delivery.status !== statusTab) return false;
+      if (Number.isFinite(floorMs)) {
+        const createdMs = Date.parse(row.delivery.createdAt);
+        if (!Number.isFinite(createdMs) || createdMs < floorMs) return false;
+      }
+      if (!q) return true;
+      const d = row.delivery;
+      const phoneDigits = (d.customerPhone || '').replace(/\D/g, '');
+      const haystack = [
+        row.orderCode,
+        d.saleId !== undefined ? `#${d.saleId}` : '',
+        d.id !== undefined ? String(d.id) : '',
+        d.customerName || '',
+        d.customerPhone || '',
+        d.customerAddress || '',
+        d.deliveryNote || '',
+        d.assignedTo || d.riderName || '',
+        ...row.itemPreview.items.map((item) => item.name),
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (haystack.includes(q)) return true;
+      return qDigits.length >= 3 && phoneDigits.includes(qDigits);
+    })
+    .sort((a, b) => (b.delivery.createdAt || '').localeCompare(a.delivery.createdAt || ''));
+}
+
+/** Computes top KPI summary metrics across a set of enriched delivery rows. */
+export function summarizeDeliveries(rows: readonly EnrichedDeliveryRow[]): DeliverySummaryStats {
+  let pendingCount = 0;
+  let activeCount = 0;
+  let completedCount = 0;
+  let delayedCount = 0;
+  let codPendingCount = 0;
+  let codPendingAmount = 0;
+  let totalSales = 0;
+  let totalDeliveryCharges = 0;
+
+  for (const row of rows) {
+    const st = row.delivery.status;
+    if (st === 'PENDING') pendingCount += 1;
+    else if (st === 'ACTIVE') activeCount += 1;
+    else if (st === 'COMPLETED') completedCount += 1;
+
+    if (row.timing.urgency === 'amber' || row.timing.urgency === 'red') {
+      delayedCount += 1;
+    }
+    if (row.payment.codPending) {
+      codPendingCount += 1;
+      codPendingAmount = roundTwo(codPendingAmount + row.payment.codAmount);
+    }
+    if (row.orderTotal !== null && Number.isFinite(row.orderTotal)) {
+      totalSales = roundTwo(totalSales + row.orderTotal);
+    }
+    totalDeliveryCharges = roundTwo(totalDeliveryCharges + (Number(row.delivery.deliveryCharge) || 0));
+  }
+
+  return {
+    pendingCount,
+    activeCount,
+    completedCount,
+    delayedCount,
+    codPendingCount,
+    codPendingAmount,
+    totalSales,
+    totalDeliveryCharges,
+  };
+}
+
+/** Helper to enrich raw Delivery rows with linked sale, website order, payment, timing, and item preview. */
+export function enrichDeliveries(
+  deliveries: readonly Delivery[],
+  sales: readonly Sale[],
+  onlineOrders: readonly OnlineOrder[],
+  nowMs: number = Date.now(),
+): EnrichedDeliveryRow[] {
+  return deliveries.map((delivery) => {
+    const sale = findLinkedSale(delivery, sales);
+    const onlineOrder = findLinkedOnlineOrder(delivery, onlineOrders, sale);
+    const orderTotal = resolveDeliveryOrderTotal(delivery, sale, onlineOrder);
+    const orderCode =
+      (sale ? getSaleOrderNumber(sale) : '') ||
+      (delivery.saleId !== undefined ? `HBR-${delivery.saleId}` : delivery.id !== undefined ? `DEL-${delivery.id}` : 'DEL');
+    const isWebsiteOrder = Boolean(onlineOrder || delivery.onlineOrderCloudId || sale?.onlineOrderId);
+    return {
+      delivery,
+      sale,
+      onlineOrder,
+      orderTotal,
+      orderCode,
+      isWebsiteOrder,
+      payment: resolveDeliveryPaymentInfo(delivery, sale, onlineOrder),
+      timing: computeDeliveryTiming(delivery, nowMs),
+      itemPreview: buildDeliveryItemPreview(sale, onlineOrder),
+    };
+  });
+}
 
 /**
  * Resolves the local or synced Sale backing a delivery record.
@@ -173,13 +558,14 @@ async function propagateOnlineOrderStatus(params: {
  */
 export async function startDelivery(
   delivery: Delivery,
-  opts: { rider?: string; eta?: string; username: string },
+  opts: { rider?: string; eta?: string; deliveryNote?: string; username: string },
 ): Promise<{ orderTotal: number | null; onlineOrderUpdated: boolean }> {
   const { onlineOrder, orderTotal, onlineOrderCloudId, targetSaleId, backfill } =
     await resolveDeliveryContext(delivery);
 
   const riderName = opts.rider?.trim() || undefined;
   const etaText = opts.eta?.trim() || null;
+  const noteText = opts.deliveryNote !== undefined ? opts.deliveryNote.trim() || undefined : delivery.deliveryNote;
   const nowIso = new Date().toISOString();
 
   await db.transaction('rw', db.deliveries, db.sales, async () => {
@@ -189,6 +575,7 @@ export async function startDelivery(
       riderName,
       eta: etaText,
       pickedAt: nowIso,
+      ...(noteText ? { deliveryNote: noteText } : {}),
       ...backfill,
     });
     if (targetSaleId !== undefined) {
@@ -249,7 +636,7 @@ export async function completeDelivery(
 }
 
 /** Cancels a pending delivery record and marks its linked sale `CANCELLED`. */
-export async function cancelDelivery(delivery: Delivery): Promise<void> {
+export async function cancelDelivery(delivery: Delivery, username = 'Staff'): Promise<void> {
   const sales = await db.sales.toArray();
   const sale = findLinkedSale(delivery, sales);
   const targetSaleId = sale?.id ?? delivery.saleId;
@@ -260,6 +647,109 @@ export async function cancelDelivery(delivery: Delivery): Promise<void> {
     }
     await db.deliveries.delete(delivery.id!);
   });
+
+  await logAudit(
+    'DELIVERY_CANCELLED',
+    `Cancelled delivery #${delivery.id ?? ''}${delivery.customerName ? ` (${delivery.customerName})` : ''}`,
+    username,
+    delivery.saleId,
+  );
+}
+
+/** Updates rider, ETA, address, or delivery note on a Pending/Active delivery and syncs active website orders. */
+export async function updateDeliveryDetails(
+  delivery: Delivery,
+  patch: {
+    riderName?: string;
+    eta?: string;
+    customerAddress?: string;
+    deliveryNote?: string;
+    username: string;
+  },
+): Promise<{ onlineOrderUpdated: boolean }> {
+  const { onlineOrder, orderTotal, onlineOrderCloudId } = await resolveDeliveryContext(delivery);
+  const nextAddress =
+    patch.customerAddress !== undefined ? patch.customerAddress.trim() : delivery.customerAddress;
+  if (patch.customerAddress !== undefined && !nextAddress) {
+    throw new Error('Delivery address cannot be empty.');
+  }
+
+  const riderName =
+    patch.riderName !== undefined ? patch.riderName.trim() || undefined : delivery.assignedTo || delivery.riderName;
+  const etaText = patch.eta !== undefined ? patch.eta.trim() || null : delivery.eta ?? null;
+  const deliveryNote =
+    patch.deliveryNote !== undefined ? patch.deliveryNote.trim() || undefined : delivery.deliveryNote;
+
+  await db.deliveries.update(delivery.id!, {
+    assignedTo: riderName,
+    riderName,
+    eta: etaText,
+    customerAddress: nextAddress,
+    deliveryNote,
+  });
+
+  let onlineOrderUpdated = false;
+  if (delivery.status === 'ACTIVE') {
+    onlineOrderUpdated = await propagateOnlineOrderStatus({
+      delivery: { ...delivery, customerAddress: nextAddress },
+      onlineOrder,
+      onlineOrderCloudId,
+      orderTotal,
+      status: 'OUT_FOR_DELIVERY',
+      nowIso: delivery.pickedAt || new Date().toISOString(),
+      username: patch.username,
+      riderName,
+      eta: etaText,
+    });
+  }
+
+  await logAudit(
+    'DELIVERY_UPDATED',
+    `Updated delivery #${delivery.id ?? ''}${riderName ? ` · Rider: ${riderName}` : ''}${etaText ? ` · ETA: ${etaText}` : ''}`,
+    patch.username,
+    delivery.saleId,
+  );
+
+  return { onlineOrderUpdated };
+}
+
+/** Toggles whether Cash-on-Delivery (COD) cash has been collected back from the rider/customer. */
+export async function toggleDeliveryCodCollected(
+  delivery: Delivery,
+  collected: boolean,
+  username: string,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await db.deliveries.update(
+    delivery.id!,
+    collected
+      ? { codCollected: true, codCollectedAt: nowIso, codCollectedBy: username }
+      : { codCollected: false, codCollectedAt: undefined, codCollectedBy: undefined },
+  );
+  await logAudit(
+    'DELIVERY_COD_COLLECTED',
+    `Delivery #${delivery.id ?? ''} COD marked ${collected ? 'collected' : 'pending'}`,
+    username,
+    delivery.saleId,
+  );
+}
+
+/** Owner-only deletion of a completed delivery row; never deletes linked orders or customers. */
+export async function deleteCompletedDelivery(
+  delivery: Delivery,
+  username: string,
+  role?: UserRole | string,
+): Promise<void> {
+  if (!canDeleteDelivery(role)) {
+    throw new Error('Only the Owner can delete delivery records.');
+  }
+  await db.deliveries.delete(delivery.id!);
+  await logAudit(
+    'DELIVERY_DELETED',
+    `Deleted completed delivery #${delivery.id ?? ''}${delivery.customerName ? ` (${delivery.customerName})` : ''}. Order & customer preserved.`,
+    username,
+    delivery.saleId,
+  );
 }
 
 /**

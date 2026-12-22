@@ -425,6 +425,10 @@ export interface Delivery {
   pickedAt?: string;
   completedAt?: string;
   riderName?: string;
+  deliveryNote?: string;
+  codCollected?: boolean;
+  codCollectedAt?: string;
+  codCollectedBy?: string;
 }
 
 export interface Expense {

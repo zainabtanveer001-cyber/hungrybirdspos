@@ -1047,6 +1047,7 @@ function App() {
       {deliveriesOpen && (
         <DeliveriesModal
           username={session.username}
+          role={session.role}
           onClose={() => setDeliveriesOpen(false)}
           notify={notify}
         />

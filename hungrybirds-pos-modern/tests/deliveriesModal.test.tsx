@@ -123,4 +123,132 @@ describe('DeliveriesModal card display', () => {
     expect(html).toContain('1 item');
     expect(html).toContain('Assign &amp; Start');
   });
+
+  it('renders KPI strip, search/filter tabs, COD/Prepaid badges, overdue timers, quick actions, ETA chips, and Owner-only Delete', () => {
+    const nowMs = Date.parse('2026-12-22T11:00:00.000Z');
+    fixtures.sales = [
+      {
+        id: 201,
+        timestamp: '2026-12-22T10:00:00.000Z',
+        orderType: 'DELIVERY',
+        serverUser: 'cashier',
+        items: [
+          { id: '1', menuItemId: '1', name: 'Zinger', price: 650, qty: 2 },
+          { id: '2', menuItemId: '2', name: 'Fries', price: 350, qty: 1 },
+          { id: '3', menuItemId: '3', name: 'Pepsi', price: 200, qty: 1 },
+          { id: '4', menuItemId: '4', name: 'Garlic Mayo', price: 100, qty: 1 },
+        ],
+        subtotal: 1950,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 100,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        total: 2050,
+        payments: [{ method: 'Cash', amount: 2050 }],
+        totalReceived: 2050,
+        totalChange: 0,
+      },
+      {
+        id: 202,
+        timestamp: '2026-12-22T10:40:00.000Z',
+        orderType: 'DELIVERY',
+        serverUser: 'cashier',
+        items: [{ id: '1', menuItemId: '1', name: 'Karahi', price: 2400, qty: 1 }],
+        subtotal: 2400,
+        discountPercent: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        packingCharge: 0,
+        taxPercent: 0,
+        taxAmount: 0,
+        otherCharge: 0,
+        total: 2400,
+        payments: [{ method: 'Online', amount: 2400 }],
+        totalReceived: 2400,
+        totalChange: 0,
+      },
+    ];
+    fixtures.deliveries = [
+      {
+        id: 201,
+        saleId: 201,
+        orderTotal: 2050,
+        customerName: 'Hamza',
+        customerPhone: '03001234567',
+        customerAddress: 'Block H, Johar Town',
+        deliveryCharge: 100,
+        deliveryNote: 'Ring bell twice',
+        status: 'ACTIVE',
+        assignedTo: 'Kamran',
+        eta: '25 mins',
+        createdAt: '2026-12-22T10:00:00.000Z',
+        pickedAt: '2026-12-22T10:10:00.000Z',
+      },
+      {
+        id: 202,
+        saleId: 202,
+        orderTotal: 2400,
+        customerName: 'Zara',
+        customerPhone: '03219876543',
+        customerAddress: 'Model Town Link Rd',
+        deliveryCharge: 0,
+        status: 'PENDING',
+        createdAt: '2026-12-22T10:35:00.000Z',
+      },
+      {
+        id: 203,
+        saleId: 203,
+        orderTotal: 1500,
+        customerName: 'Umar',
+        customerPhone: '03331112233',
+        customerAddress: 'DHA Phase 2',
+        deliveryCharge: 50,
+        status: 'COMPLETED',
+        codCollected: true,
+        createdAt: '2026-12-22T09:00:00.000Z',
+        completedAt: '2026-12-22T09:30:00.000Z',
+      },
+    ];
+
+    const ownerHtml = renderToStaticMarkup(
+      <DeliveriesModal username="owner" role="OWNER" nowMsOverride={nowMs} onClose={() => {}} notify={() => {}} />,
+    ).replace(/\u00a0/g, ' ');
+
+    expect(ownerHtml).toContain('COD Pending');
+    expect(ownerHtml).toContain('Delivery Sales');
+    expect(ownerHtml).toContain('Rs 5,950');
+    expect(ownerHtml).toContain('aria-label="Search deliveries"');
+    expect(ownerHtml).toContain('Current Shift');
+    expect(ownerHtml).toContain('Today');
+    expect(ownerHtml).toContain('COD · Collect Rs 2,050');
+    expect(ownerHtml).toContain('Prepaid (Online)');
+    expect(ownerHtml).toContain('COD Collected · Rs 1,500');
+    expect(ownerHtml).toContain('1h · ETA Exceeded');
+    expect(ownerHtml).toContain('25m · Delayed');
+    expect(ownerHtml).toContain('Ring bell twice');
+    expect(ownerHtml).toContain('+1 more');
+    expect(ownerHtml).toContain('Call');
+    expect(ownerHtml).toContain('Share PNG');
+    expect(ownerHtml).toContain('Reprint');
+    expect(ownerHtml).toContain('Copy Address');
+    expect(ownerHtml).toContain('Maps');
+    expect(ownerHtml).toContain('Details');
+    expect(ownerHtml).toContain('Mark Cash Collected');
+    expect(ownerHtml).toContain('15m');
+    expect(ownerHtml).toContain('25m');
+    expect(ownerHtml).toContain('35m');
+    expect(ownerHtml).toContain('45m');
+    expect(ownerHtml).toContain('Delete');
+
+    const cashierHtml = renderToStaticMarkup(
+      <DeliveriesModal username="cashier1" role="CASHIER" nowMsOverride={nowMs} onClose={() => {}} notify={() => {}} />,
+    ).replace(/\u00a0/g, ' ');
+
+    expect(cashierHtml).not.toContain('Delivery Sales');
+    expect(cashierHtml).not.toContain('>Delete<');
+    expect(cashierHtml).not.toContain('Delete</button>');
+  });
 });

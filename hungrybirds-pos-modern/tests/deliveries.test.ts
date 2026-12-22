@@ -112,15 +112,32 @@ vi.mock('../src/lib/sync', () => ({
   pushSale: pushSaleSpy,
   pushStock: pushStockSpy,
   deleteSale: deleteSaleSpy,
+  isSyncEnabled: vi.fn(() => false),
+  pushShiftCloseSync: vi.fn(async () => false),
+  pushShiftSettingsSync: vi.fn(async () => false),
+  syncShiftState: vi.fn(async () => ({ synced: false })),
 }));
 
 import { recordSale } from '../src/lib/sales';
 import {
+  buildDeliveryItemPreview,
+  buildGoogleMapsSearchUrl,
+  buildTelHref,
   cancelDelivery,
   completeDelivery,
+  computeDeliveryTiming,
+  deleteCompletedDelivery,
+  enrichDeliveries,
+  extractRecentRiders,
+  filterDeliveries,
+  parseEtaMinutes,
   resolveDeliveryOrderTotal,
+  resolveDeliveryPaymentInfo,
   startDelivery,
+  summarizeDeliveries,
   syncDeliveryFromOnlineOrder,
+  toggleDeliveryCodCollected,
+  updateDeliveryDetails,
 } from '../src/lib/deliveries';
 
 function makeSale(overrides: Partial<Sale> = {}): Sale {
@@ -423,5 +440,230 @@ describe('deliveries lifecycle, order totals & customer website sync', () => {
     await cancelDelivery(store.deliveries.get(6)!);
     expect(store.deliveries.has(6)).toBe(false);
     expect(store.sales.get(9)?.deliveryStatus).toBe('CANCELLED');
+  });
+
+  it('resolves COD, split-tender COD minus cash refunds, prepaid, and collected states', () => {
+    const baseDelivery: Delivery = {
+      id: 20,
+      saleId: 20,
+      orderTotal: 2500,
+      customerName: 'Usman',
+      customerPhone: '03001234567',
+      customerAddress: 'Johar Town',
+      deliveryCharge: 100,
+      status: 'ACTIVE',
+      createdAt: '2026-12-22T12:00:00.000Z',
+    };
+
+    const cashSale = makeSale({ id: 20, total: 2500, payments: [{ method: 'Cash', amount: 2500 }] });
+    const cashCod = resolveDeliveryPaymentInfo(baseDelivery, cashSale);
+    expect(cashCod.modeLabel).toBe('Cash');
+    expect(cashCod.isPrepaid).toBe(false);
+    expect(cashCod.hasCod).toBe(true);
+    expect(cashCod.codAmount).toBe(2500);
+    expect(cashCod.codPending).toBe(true);
+
+    const splitSale = makeSale({
+      id: 21,
+      total: 2500,
+      refundedAmount: 300,
+      refunds: [{ id: 'r1', timestamp: '2026-12-22T12:10:00.000Z', amount: 300, reason: 'Item out', user: 'owner', method: 'Cash' }],
+      payments: [
+        { method: 'Cash', amount: 1500 },
+        { method: 'Online', amount: 1000 },
+      ],
+    });
+    const splitCod = resolveDeliveryPaymentInfo(baseDelivery, splitSale);
+    expect(splitCod.modeLabel).toBe('Split');
+    expect(splitCod.codAmount).toBe(1200);
+    expect(splitCod.isPrepaid).toBe(false);
+    expect(splitCod.codPending).toBe(true);
+
+    const prepaidSale = makeSale({ id: 22, total: 2500, payments: [{ method: 'Online', amount: 2500 }] });
+    const prepaid = resolveDeliveryPaymentInfo(baseDelivery, prepaidSale);
+    expect(prepaid.modeLabel).toBe('Online');
+    expect(prepaid.isPrepaid).toBe(true);
+    expect(prepaid.hasCod).toBe(false);
+    expect(prepaid.codPending).toBe(false);
+
+    const collected = resolveDeliveryPaymentInfo({ ...baseDelivery, codCollected: true }, cashSale);
+    expect(collected.codCollected).toBe(true);
+    expect(collected.codPending).toBe(false);
+  });
+
+  it('computes live elapsed time, amber/red overdue thresholds, ETA overrun, and completed duration', () => {
+    const baseMs = Date.parse('2026-12-22T12:00:00.000Z');
+    const pendingFresh: Delivery = {
+      id: 1,
+      customerName: 'A',
+      customerPhone: '03001234567',
+      customerAddress: 'Addr',
+      deliveryCharge: 0,
+      status: 'PENDING',
+      createdAt: '2026-12-22T12:00:00.000Z',
+    };
+
+    expect(parseEtaMinutes('25 mins')).toBe(25);
+    expect(parseEtaMinutes('30m')).toBe(30);
+    expect(parseEtaMinutes('soon')).toBeNull();
+
+    expect(computeDeliveryTiming(pendingFresh, baseMs + 15 * 60_000).urgency).toBe('ok');
+    expect(computeDeliveryTiming(pendingFresh, baseMs + 22 * 60_000).urgency).toBe('amber');
+    expect(computeDeliveryTiming(pendingFresh, baseMs + 48 * 60_000).urgency).toBe('red');
+
+    const activeEtaOverrun: Delivery = {
+      ...pendingFresh,
+      status: 'ACTIVE',
+      pickedAt: '2026-12-22T12:05:00.000Z',
+      eta: '20 mins',
+    };
+    const etaTiming = computeDeliveryTiming(activeEtaOverrun, baseMs + 30 * 60_000);
+    expect(etaTiming.etaExceeded).toBe(true);
+    expect(etaTiming.urgency).toBe('red');
+
+    const completed: Delivery = {
+      ...pendingFresh,
+      status: 'COMPLETED',
+      pickedAt: '2026-12-22T12:05:00.000Z',
+      completedAt: '2026-12-22T12:35:00.000Z',
+    };
+    const doneTiming = computeDeliveryTiming(completed, baseMs + 120 * 60_000);
+    expect(doneTiming.elapsedMinutes).toBe(35);
+    expect(doneTiming.elapsedLabel).toBe('35m');
+    expect(doneTiming.urgency).toBe('ok');
+  });
+
+  it('builds top-3 item previews, quick links, recent riders, filters, and KPI summaries', () => {
+    const sale = makeSale({
+      id: 77,
+      total: 3200,
+      deliveryCharge: 150,
+      items: [
+        { id: '1', menuItemId: '1', name: 'Zinger Burger', price: 600, qty: 2 },
+        { id: '2', menuItemId: '2', name: 'Grilled Fish', price: 1800, qty: 1, weightKg: 1.5, unitRate: 1200 },
+        { id: '3', menuItemId: '3', name: 'BBQ Deal 1', price: 700, qty: 1, isDeal: true },
+        { id: '4', menuItemId: '4', name: 'Pepsi 1.5L', price: 250, qty: 1 },
+      ],
+      payments: [{ method: 'Cash', amount: 3200 }],
+    });
+    const preview = buildDeliveryItemPreview(sale);
+    expect(preview.totalItems).toBe(4);
+    expect(preview.previewLabels).toEqual(['2× Zinger Burger', '1.5kg Grilled Fish', '1× BBQ Deal 1']);
+    expect(preview.remainingCount).toBe(1);
+
+    expect(buildTelHref('0300 123-4567')).toBe('tel:03001234567');
+    expect(buildTelHref('123')).toBeNull();
+    expect(buildGoogleMapsSearchUrl('DHA Phase 5')).toBe(
+      'https://www.google.com/maps/search/?api=1&query=DHA%20Phase%205',
+    );
+
+    const d1: Delivery = {
+      id: 1,
+      saleId: 77,
+      orderTotal: 3200,
+      customerName: 'Bilal',
+      customerPhone: '0300-1234567',
+      customerAddress: 'DHA Phase 5',
+      deliveryCharge: 150,
+      assignedTo: 'Kamran',
+      status: 'ACTIVE',
+      createdAt: '2026-12-22T10:00:00.000Z',
+    };
+    const d2: Delivery = {
+      id: 2,
+      saleId: 78,
+      orderTotal: 1500,
+      customerName: 'Ayesha',
+      customerPhone: '03219876543',
+      customerAddress: 'Gulberg',
+      deliveryCharge: 0,
+      assignedTo: 'kamran',
+      status: 'COMPLETED',
+      codCollected: true,
+      createdAt: '2026-12-21T10:00:00.000Z',
+      completedAt: '2026-12-21T10:30:00.000Z',
+    };
+    expect(extractRecentRiders([d1, d2])).toEqual(['Kamran']);
+
+    const nowMs = Date.parse('2026-12-22T10:30:00.000Z');
+    const enriched = enrichDeliveries([d1, d2], [sale], [], nowMs);
+    const stats = summarizeDeliveries(enriched);
+    expect(stats.activeCount).toBe(1);
+    expect(stats.completedCount).toBe(1);
+    expect(stats.codPendingCount).toBe(1);
+    expect(stats.codPendingAmount).toBe(3200);
+    expect(stats.totalSales).toBe(4700);
+    expect(stats.totalDeliveryCharges).toBe(150);
+
+    expect(filterDeliveries(enriched, { query: '03001234567' }).map((r) => r.delivery.id)).toEqual([1]);
+    expect(filterDeliveries(enriched, { query: 'zinger' }).map((r) => r.delivery.id)).toEqual([1]);
+    expect(filterDeliveries(enriched, { timeFilter: 'today', nowMs }).map((r) => r.delivery.id)).toEqual([1]);
+    expect(
+      filterDeliveries(enriched, { timeFilter: 'shift', shiftStartIso: '2026-12-22T08:00:00.000Z', nowMs }).map(
+        (r) => r.delivery.id,
+      ),
+    ).toEqual([1]);
+    expect(filterDeliveries(enriched, { statusTab: 'COMPLETED' }).map((r) => r.delivery.id)).toEqual([2]);
+  });
+
+  it('supports updateDeliveryDetails, toggleDeliveryCodCollected, and OWNER-only deleteCompletedDelivery', async () => {
+    const sale = makeSale({ id: 50, onlineOrderId: 'CLOUD_50', total: 1800 });
+    store.sales.set(50, sale);
+    store.customers.set('03001234567', { id: '03001234567', phone: '03001234567', name: 'Ali' });
+    store.onlineOrders.set(
+      50,
+      makeOnlineOrder({ id: 50, cloudId: 'CLOUD_50', saleId: 50, status: 'OUT_FOR_DELIVERY' }),
+    );
+    store.deliveries.set(50, {
+      id: 50,
+      saleId: 50,
+      orderTotal: 1800,
+      onlineOrderId: 50,
+      onlineOrderCloudId: 'CLOUD_50',
+      customerName: 'Ali',
+      customerPhone: '03001234567',
+      customerAddress: 'Old Address',
+      deliveryCharge: 100,
+      assignedTo: 'Rider A',
+      eta: '25 mins',
+      status: 'ACTIVE',
+      createdAt: sale.timestamp,
+      pickedAt: sale.timestamp,
+    });
+
+    const editRes = await updateDeliveryDetails(store.deliveries.get(50)!, {
+      riderName: 'Rider B',
+      eta: '35 mins',
+      customerAddress: 'New Block 4',
+      deliveryNote: 'Call at gate',
+      username: 'owner',
+    });
+    expect(editRes.onlineOrderUpdated).toBe(true);
+    expect(store.deliveries.get(50)?.assignedTo).toBe('Rider B');
+    expect(store.deliveries.get(50)?.eta).toBe('35 mins');
+    expect(store.deliveries.get(50)?.customerAddress).toBe('New Block 4');
+    expect(store.deliveries.get(50)?.deliveryNote).toBe('Call at gate');
+    expect(store.onlineOrders.get(50)?.riderName).toBe('Rider B');
+    expect(store.onlineOrders.get(50)?.eta).toBe('35 mins');
+    expect(store.auditLogs.some((a) => a.action === 'DELIVERY_UPDATED')).toBe(true);
+
+    await toggleDeliveryCodCollected(store.deliveries.get(50)!, true, 'owner');
+    expect(store.deliveries.get(50)?.codCollected).toBe(true);
+    expect(store.deliveries.get(50)?.codCollectedBy).toBe('owner');
+    expect(store.auditLogs.some((a) => a.action === 'DELIVERY_COD_COLLECTED')).toBe(true);
+
+    await toggleDeliveryCodCollected(store.deliveries.get(50)!, false, 'owner');
+    expect(store.deliveries.get(50)?.codCollected).toBe(false);
+
+    await expect(
+      deleteCompletedDelivery(store.deliveries.get(50)!, 'manager1', 'MANAGER'),
+    ).rejects.toThrow('Only the Owner');
+
+    await deleteCompletedDelivery(store.deliveries.get(50)!, 'owner', 'OWNER');
+    expect(store.deliveries.has(50)).toBe(false);
+    // Sales & customers stay permanently untouched
+    expect(store.sales.has(50)).toBe(true);
+    expect(store.customers.has('03001234567')).toBe(true);
+    expect(store.auditLogs.some((a) => a.action === 'DELIVERY_DELETED')).toBe(true);
   });
 });
