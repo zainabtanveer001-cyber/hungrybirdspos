@@ -130,7 +130,10 @@ import {
   enrichDeliveries,
   extractRecentRiders,
   filterDeliveries,
+  findLinkedOnlineOrder,
+  findLinkedSale,
   parseEtaMinutes,
+  refreshDeliveryTimings,
   resolveDeliveryOrderTotal,
   resolveDeliveryPaymentInfo,
   startDelivery,
@@ -665,5 +668,111 @@ describe('deliveries lifecycle, order totals & customer website sync', () => {
     expect(store.sales.has(50)).toBe(true);
     expect(store.customers.has('03001234567')).toBe(true);
     expect(store.auditLogs.some((a) => a.action === 'DELIVERY_DELETED')).toBe(true);
+  });
+
+  it('matches linked sales/orders via O(D+S) map indices and preserves COMPLETED refs in refreshDeliveryTimings', () => {
+    const baseMs = Date.parse('2026-12-22T12:00:00.000Z');
+    const sales: Sale[] = [];
+    const onlineOrders: OnlineOrder[] = [];
+    const deliveries: Delivery[] = [];
+
+    // Edge-case link fixtures matching every priority branch of findLinkedSale/findLinkedOnlineOrder
+    const sCloud = makeSale({ id: 1, onlineOrderId: 'C_MATCH', total: 1100, timestamp: '2026-12-22T11:00:00.000Z' });
+    const oCloud = makeOnlineOrder({ id: 1, cloudId: 'C_MATCH', saleId: 1, total: 1100 });
+    const dCloud: Delivery = {
+      id: 1,
+      onlineOrderCloudId: 'C_MATCH',
+      customerName: 'Cloud Cust',
+      customerPhone: '03001110001',
+      customerAddress: 'Addr 1',
+      deliveryCharge: 100,
+      status: 'PENDING',
+      createdAt: '2026-12-22T11:00:00.000Z',
+    };
+
+    const sStamp = makeSale({ id: 2, localId: 20, total: 1200, timestamp: '2026-12-22T11:10:00.000Z' });
+    const dStamp: Delivery = {
+      id: 2,
+      saleId: 20,
+      customerName: 'Stamp Cust',
+      customerPhone: '03001110002',
+      customerAddress: 'Addr 2',
+      deliveryCharge: 0,
+      status: 'ACTIVE',
+      createdAt: '2026-12-22T11:10:00.000Z',
+    };
+
+    const sLocalPhone = makeSale({
+      id: 99,
+      localId: 30,
+      orderType: 'DELIVERY',
+      total: 1300,
+      timestamp: '2026-12-22T09:00:00.000Z',
+      deliveryInfo: { name: 'Local Cust', phone: '03001110003', address: 'Addr 3' },
+    });
+    const oLocalPhone = makeOnlineOrder({
+      id: 30,
+      cloudId: 'C_30',
+      saleId: 30,
+      customer: { name: 'Local Cust', phone: '03001110003', address: 'Addr 3' },
+    });
+    const dLocalPhone: Delivery = {
+      id: 3,
+      saleId: 30,
+      customerName: 'Local Cust',
+      customerPhone: '03001110003',
+      customerAddress: 'Addr 3',
+      deliveryCharge: 50,
+      status: 'COMPLETED',
+      createdAt: '2026-12-22T09:05:00.000Z',
+      completedAt: '2026-12-22T09:35:00.000Z',
+    };
+
+    sales.push(sCloud, sStamp, sLocalPhone);
+    onlineOrders.push(oCloud, oLocalPhone);
+    deliveries.push(dCloud, dStamp, dLocalPhone);
+
+    // Populate scale dataset (300 deliveries x 1,000 sales)
+    for (let i = 100; i < 1097; i += 1) {
+      sales.push(makeSale({ id: i, localId: i, orderType: i % 2 === 0 ? 'DELIVERY' : 'DINE_IN', total: 500 + (i % 50) }));
+    }
+    for (let i = 100; i < 397; i += 1) {
+      deliveries.push({
+        id: i,
+        saleId: i,
+        orderTotal: 500 + (i % 50),
+        customerName: `Customer ${i}`,
+        customerPhone: `0300000${String(i).padStart(4, '0')}`,
+        customerAddress: `Street ${i}`,
+        deliveryCharge: 50,
+        status: i % 3 === 0 ? 'ACTIVE' : 'COMPLETED',
+        createdAt: '2026-12-22T10:00:00.000Z',
+        completedAt: i % 3 === 0 ? undefined : '2026-12-22T10:25:00.000Z',
+      });
+    }
+
+    const enriched = enrichDeliveries(deliveries, sales, onlineOrders, baseMs);
+    expect(enriched).toHaveLength(300);
+
+    // Exact parity with linear helpers on every priority branch
+    for (const d of [dCloud, dStamp, dLocalPhone]) {
+      const row = enriched.find((r) => r.delivery.id === d.id)!;
+      const expectedSale = findLinkedSale(d, sales);
+      const expectedOrder = findLinkedOnlineOrder(d, onlineOrders, expectedSale);
+      expect(row.sale?.id).toBe(expectedSale?.id);
+      expect(row.onlineOrder?.id).toBe(expectedOrder?.id);
+      expect(row.searchText).toBeTruthy();
+      expect(row.phoneDigits).toBe(d.customerPhone);
+    }
+
+    const refreshed = refreshDeliveryTimings(enriched, baseMs + 10 * 60_000);
+    const pendingBefore = enriched[0];
+    const pendingAfter = refreshed[0];
+    const completedBefore = enriched[2];
+    const completedAfter = refreshed[2];
+
+    expect(pendingAfter).not.toBe(pendingBefore);
+    expect(pendingAfter.timing.elapsedMinutes).toBe(pendingBefore.timing.elapsedMinutes + 10);
+    expect(completedAfter).toBe(completedBefore);
   });
 });

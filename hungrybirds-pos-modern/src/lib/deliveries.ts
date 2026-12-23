@@ -52,6 +52,8 @@ export interface EnrichedDeliveryRow {
   payment: DeliveryPaymentInfo;
   timing: DeliveryTimingInfo;
   itemPreview: DeliveryItemPreview;
+  searchText?: string;
+  phoneDigits?: string;
 }
 
 export interface DeliverySummaryStats {
@@ -80,11 +82,36 @@ function formatDurationLabel(minutes: number): string {
   return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
 }
 
+const TIME_FORMATTER = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+
 function formatClockLabel(iso?: string): string | undefined {
   if (!iso) return undefined;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return undefined;
-  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return TIME_FORMATTER.format(new Date(ms));
+}
+
+function buildDeliverySearchFields(
+  delivery: Delivery,
+  orderCode: string,
+  items: readonly CartItem[],
+): { searchText: string; phoneDigits: string } {
+  return {
+    phoneDigits: (delivery.customerPhone || '').replace(/\D/g, ''),
+    searchText: [
+      orderCode,
+      delivery.saleId !== undefined ? `#${delivery.saleId}` : '',
+      delivery.id !== undefined ? String(delivery.id) : '',
+      delivery.customerName || '',
+      delivery.customerPhone || '',
+      delivery.customerAddress || '',
+      delivery.deliveryNote || '',
+      delivery.assignedTo || delivery.riderName || '',
+      ...items.map((item) => item.name),
+    ]
+      .join(' ')
+      .toLowerCase(),
+  };
 }
 
 /** Only the Owner may delete completed delivery archive entries. */
@@ -298,21 +325,9 @@ export function filterDeliveries(
         if (!Number.isFinite(createdMs) || createdMs < floorMs) return false;
       }
       if (!q) return true;
-      const d = row.delivery;
-      const phoneDigits = (d.customerPhone || '').replace(/\D/g, '');
-      const haystack = [
-        row.orderCode,
-        d.saleId !== undefined ? `#${d.saleId}` : '',
-        d.id !== undefined ? String(d.id) : '',
-        d.customerName || '',
-        d.customerPhone || '',
-        d.customerAddress || '',
-        d.deliveryNote || '',
-        d.assignedTo || d.riderName || '',
-        ...row.itemPreview.items.map((item) => item.name),
-      ]
-        .join(' ')
-        .toLowerCase();
+      const phoneDigits = row.phoneDigits ?? (row.delivery.customerPhone || '').replace(/\D/g, '');
+      const haystack =
+        row.searchText ?? buildDeliverySearchFields(row.delivery, row.orderCode, row.itemPreview.items).searchText;
       if (haystack.includes(q)) return true;
       return qDigits.length >= 3 && phoneDigits.includes(qDigits);
     })
@@ -361,21 +376,130 @@ export function summarizeDeliveries(rows: readonly EnrichedDeliveryRow[]): Deliv
   };
 }
 
-/** Helper to enrich raw Delivery rows with linked sale, website order, payment, timing, and item preview. */
+/**
+ * Enriches raw Delivery rows with linked sale, website order, payment, timing, item preview,
+ * and precomputed search text using single-pass O(D + S + O) hash indices.
+ */
 export function enrichDeliveries(
   deliveries: readonly Delivery[],
   sales: readonly Sale[],
   onlineOrders: readonly OnlineOrder[],
   nowMs: number = Date.now(),
 ): EnrichedDeliveryRow[] {
+  const activeSales = sales.filter(isActiveSale);
+  const pool = activeSales.length > 0 ? activeSales : sales;
+
+  const saleByCloudOrder = new Map<string, Sale>();
+  const saleByIdAndStamp = new Map<string, Sale>();
+  const deliverySaleById = new Map<number, Sale>();
+  const saleById = new Map<number, Sale>();
+  const deliverySalesByLocalId = new Map<number, Sale[]>();
+
+  for (const s of pool) {
+    if (s.onlineOrderId && !saleByCloudOrder.has(s.onlineOrderId)) {
+      saleByCloudOrder.set(s.onlineOrderId, s);
+    }
+    if (s.timestamp) {
+      if (s.id !== undefined) {
+        const key = `${s.id}|${s.timestamp}`;
+        if (!saleByIdAndStamp.has(key)) saleByIdAndStamp.set(key, s);
+      }
+      if (s.localId !== undefined) {
+        const key = `${s.localId}|${s.timestamp}`;
+        if (!saleByIdAndStamp.has(key)) saleByIdAndStamp.set(key, s);
+      }
+    }
+    if (s.id !== undefined) {
+      if (!saleById.has(s.id)) saleById.set(s.id, s);
+      if (s.orderType === 'DELIVERY' && !deliverySaleById.has(s.id)) {
+        deliverySaleById.set(s.id, s);
+      }
+    }
+    if (s.localId !== undefined && s.orderType === 'DELIVERY') {
+      const list = deliverySalesByLocalId.get(s.localId);
+      if (list) list.push(s);
+      else deliverySalesByLocalId.set(s.localId, [s]);
+    }
+  }
+
+  const onlineByCloudId = new Map<string, OnlineOrder>();
+  const onlineByLocalId = new Map<number, OnlineOrder>();
+  const onlineBySaleId = new Map<number, OnlineOrder[]>();
+
+  for (const o of onlineOrders) {
+    if (o.cloudId && !onlineByCloudId.has(o.cloudId)) onlineByCloudId.set(o.cloudId, o);
+    if (o.id !== undefined && !onlineByLocalId.has(o.id)) onlineByLocalId.set(o.id, o);
+    if (o.saleId !== undefined) {
+      const list = onlineBySaleId.get(o.saleId);
+      if (list) list.push(o);
+      else onlineBySaleId.set(o.saleId, [o]);
+    }
+  }
+
+  const resolveSale = (delivery: Delivery): Sale | undefined => {
+    if (delivery.onlineOrderCloudId) {
+      const byCloudOrder = saleByCloudOrder.get(delivery.onlineOrderCloudId);
+      if (byCloudOrder) return byCloudOrder;
+    }
+    if (delivery.saleId === undefined) return undefined;
+
+    if (delivery.createdAt) {
+      const byStamp = saleByIdAndStamp.get(`${delivery.saleId}|${delivery.createdAt}`);
+      if (byStamp) return byStamp;
+    }
+
+    const byDeliveryId = deliverySaleById.get(delivery.saleId);
+    if (byDeliveryId) return byDeliveryId;
+
+    const byId = saleById.get(delivery.saleId);
+    if (byId) return byId;
+
+    const candidates = deliverySalesByLocalId.get(delivery.saleId);
+    if (!candidates) return undefined;
+    return candidates.find(
+      (s) =>
+        !delivery.customerPhone ||
+        s.deliveryInfo?.phone === delivery.customerPhone ||
+        s.customer?.phone === delivery.customerPhone,
+    );
+  };
+
+  const resolveOnlineOrder = (delivery: Delivery, sale?: Sale): OnlineOrder | undefined => {
+    const cloudId = delivery.onlineOrderCloudId || sale?.onlineOrderId || undefined;
+    if (cloudId) {
+      const byCloud = onlineByCloudId.get(cloudId);
+      if (byCloud) return byCloud;
+    }
+    if (delivery.onlineOrderId !== undefined) {
+      const byLocalId = onlineByLocalId.get(delivery.onlineOrderId);
+      if (byLocalId) return byLocalId;
+    }
+    if (delivery.saleId !== undefined) {
+      const bySale = onlineBySaleId.get(delivery.saleId);
+      if (bySale && bySale.length > 0) {
+        const bySaleAndPhone = bySale.find(
+          (o) => !delivery.customerPhone || o.customer?.phone === delivery.customerPhone,
+        );
+        return bySaleAndPhone ?? bySale[0];
+      }
+    }
+    if (sale?.localId !== undefined) {
+      const byLocalSale = onlineBySaleId.get(sale.localId);
+      if (byLocalSale && byLocalSale.length > 0) return byLocalSale[0];
+    }
+    return undefined;
+  };
+
   return deliveries.map((delivery) => {
-    const sale = findLinkedSale(delivery, sales);
-    const onlineOrder = findLinkedOnlineOrder(delivery, onlineOrders, sale);
+    const sale = resolveSale(delivery);
+    const onlineOrder = resolveOnlineOrder(delivery, sale);
     const orderTotal = resolveDeliveryOrderTotal(delivery, sale, onlineOrder);
     const orderCode =
       (sale ? getSaleOrderNumber(sale) : '') ||
       (delivery.saleId !== undefined ? `HBR-${delivery.saleId}` : delivery.id !== undefined ? `DEL-${delivery.id}` : 'DEL');
     const isWebsiteOrder = Boolean(onlineOrder || delivery.onlineOrderCloudId || sale?.onlineOrderId);
+    const itemPreview = buildDeliveryItemPreview(sale, onlineOrder);
+    const { searchText, phoneDigits } = buildDeliverySearchFields(delivery, orderCode, itemPreview.items);
     return {
       delivery,
       sale,
@@ -385,9 +509,23 @@ export function enrichDeliveries(
       isWebsiteOrder,
       payment: resolveDeliveryPaymentInfo(delivery, sale, onlineOrder),
       timing: computeDeliveryTiming(delivery, nowMs),
-      itemPreview: buildDeliveryItemPreview(sale, onlineOrder),
+      itemPreview,
+      searchText,
+      phoneDigits,
     };
   });
+}
+
+/** Updates elapsed timers only for open (`PENDING`/`ACTIVE`) deliveries; keeps `COMPLETED` references unchanged. */
+export function refreshDeliveryTimings(
+  rows: readonly EnrichedDeliveryRow[],
+  nowMs: number,
+): EnrichedDeliveryRow[] {
+  return rows.map((row) =>
+    row.delivery.status === 'COMPLETED'
+      ? row
+      : { ...row, timing: computeDeliveryTiming(row.delivery, nowMs) },
+  );
 }
 
 /**

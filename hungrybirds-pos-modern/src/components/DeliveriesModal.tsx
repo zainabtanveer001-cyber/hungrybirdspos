@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
@@ -37,6 +37,7 @@ import {
   enrichDeliveries,
   extractRecentRiders,
   filterDeliveries,
+  refreshDeliveryTimings,
   startDelivery,
   summarizeDeliveries,
   toggleDeliveryCodCollected,
@@ -66,6 +67,8 @@ const TIME_FILTERS: Array<{ id: DeliveryTimeFilter; label: string }> = [
   { id: 'today', label: 'Today' },
 ];
 
+const COMPLETED_PAGE_SIZE = 20;
+
 interface EditDraft {
   riderName: string;
   eta: string;
@@ -86,16 +89,28 @@ export function DeliveriesModal({
   notify: (message: string) => void;
   nowMsOverride?: number;
 }) {
-  const deliveries = useLive(() => db.deliveries.toArray(), []) ?? [];
-  const sales = useLive(() => db.sales.toArray(), []) ?? [];
-  const onlineOrders = useLive(() => db.onlineOrders.toArray(), []) ?? [];
+  const rawDeliveries = useLive(() => db.deliveries.toArray(), []);
+  const rawSales = useLive(
+    () =>
+      typeof db.sales.where === 'function'
+        ? db.sales.where('orderType').equals('DELIVERY').toArray()
+        : db.sales.toArray(),
+    [],
+  );
+  const rawOnlineOrders = useLive(() => db.onlineOrders.toArray(), []);
   const rawShiftStart = useLive(() => getShiftStart(), []);
   const shiftStartIso = typeof rawShiftStart === 'string' ? rawShiftStart : '';
 
-  const [nowMs, setNowMs] = useState(() => nowMsOverride ?? Date.now());
+  const deliveries = useMemo(() => rawDeliveries ?? [], [rawDeliveries]);
+  const sales = useMemo(() => rawSales ?? [], [rawSales]);
+  const onlineOrders = useMemo(() => rawOnlineOrders ?? [], [rawOnlineOrders]);
+
+  const [initialNowMs] = useState(() => nowMsOverride ?? Date.now());
+  const [nowMs, setNowMs] = useState(initialNowMs);
   const [search, setSearch] = useState('');
   const [statusTab, setStatusTab] = useState<DeliveryStatusTab>('ALL');
   const [timeFilter, setTimeFilter] = useState<DeliveryTimeFilter>('all');
+  const [completedLimit, setCompletedLimit] = useState(COMPLETED_PAGE_SIZE);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState<EditDraft>({
@@ -112,30 +127,49 @@ export function DeliveriesModal({
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
 
+  const hasOpenDeliveries = useMemo(
+    () => deliveries.some((d) => d.status === 'PENDING' || d.status === 'ACTIVE'),
+    [deliveries],
+  );
+
   useEffect(() => {
-    if (nowMsOverride !== undefined) return;
+    if (nowMsOverride !== undefined || !hasOpenDeliveries) return;
     const timer = setInterval(() => setNowMs(Date.now()), 30_000);
     return () => clearInterval(timer);
-  }, [nowMsOverride]);
+  }, [nowMsOverride, hasOpenDeliveries]);
 
   const effectiveNowMs = nowMsOverride ?? nowMs;
   const canDelete = canDeleteDelivery(role);
-  const canViewSalesTotal = !role || role === 'OWNER' || role === 'MANAGER';
 
-  const recentRiders = extractRecentRiders(deliveries);
-  const allEnriched = enrichDeliveries(deliveries, sales, onlineOrders, effectiveNowMs);
-  const timeScopedRows = filterDeliveries(allEnriched, {
-    timeFilter,
-    shiftStartIso,
-    nowMs: effectiveNowMs,
-  });
-  const summary = summarizeDeliveries(timeScopedRows);
-  const filteredRows = filterDeliveries(timeScopedRows, {
-    query: search,
-    statusTab,
-    timeFilter: 'all',
-    nowMs: effectiveNowMs,
-  });
+  const recentRiders = useMemo(() => extractRecentRiders(deliveries), [deliveries]);
+  const baseEnriched = useMemo(
+    () => enrichDeliveries(deliveries, sales, onlineOrders, initialNowMs),
+    [deliveries, sales, onlineOrders, initialNowMs],
+  );
+  const allEnriched = useMemo(
+    () => (effectiveNowMs === initialNowMs ? baseEnriched : refreshDeliveryTimings(baseEnriched, effectiveNowMs)),
+    [baseEnriched, effectiveNowMs, initialNowMs],
+  );
+  const timeScopedRows = useMemo(
+    () =>
+      filterDeliveries(allEnriched, {
+        timeFilter,
+        shiftStartIso,
+        nowMs: effectiveNowMs,
+      }),
+    [allEnriched, timeFilter, shiftStartIso, effectiveNowMs],
+  );
+  const summary = useMemo(() => summarizeDeliveries(timeScopedRows), [timeScopedRows]);
+  const filteredRows = useMemo(
+    () =>
+      filterDeliveries(timeScopedRows, {
+        query: search,
+        statusTab,
+        timeFilter: 'all',
+        nowMs: effectiveNowMs,
+      }),
+    [timeScopedRows, search, statusTab, effectiveNowMs],
+  );
 
   const visibleColumns =
     statusTab === 'ALL' ? COLUMNS : COLUMNS.filter((col) => col.status === statusTab);
@@ -878,11 +912,7 @@ export function DeliveriesModal({
             ))}
           </datalist>
 
-          <div
-            className={`grid gap-2 text-xs ${
-              canViewSalesTotal ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'
-            }`}
-          >
+          <div className="grid grid-cols-3 gap-2 text-xs">
             <div className="p-2.5 rounded-xl border border-[#e0edff] bg-[#f8fafd]">
               <p className="text-[11px] text-[#526066]">Pending</p>
               <p className="font-display text-base font-bold text-[#000000] tabular-nums">{summary.pendingCount}</p>
@@ -900,26 +930,6 @@ export function DeliveriesModal({
                 {summary.completedCount}
               </p>
             </div>
-            <div className="p-2.5 rounded-xl border border-amber-300 bg-amber-50">
-              <p className="text-[11px] text-amber-900">COD Pending</p>
-              <p className="font-display text-sm font-bold text-amber-950 tabular-nums">
-                {formatAmount(summary.codPendingAmount)}
-              </p>
-              <p className="text-[10px] text-amber-900 tabular-nums">
-                {summary.codPendingCount} {summary.codPendingCount === 1 ? 'order' : 'orders'}
-              </p>
-            </div>
-            {canViewSalesTotal && (
-              <div className="p-2.5 rounded-xl border border-[#e0edff] bg-white col-span-2 sm:col-span-1">
-                <p className="text-[11px] text-[#526066]">Delivery Sales</p>
-                <p className="font-display text-sm font-bold text-[#000000] tabular-nums">
-                  {formatAmount(summary.totalSales)}
-                </p>
-                <p className="text-[10px] text-[#526066] tabular-nums">
-                  Fees {formatAmount(summary.totalDeliveryCharges)}
-                </p>
-              </div>
-            )}
           </div>
 
           <div className="space-y-2.5">
@@ -929,7 +939,10 @@ export function DeliveriesModal({
                 <input
                   type="text"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setCompletedLimit(COMPLETED_PAGE_SIZE);
+                  }}
                   placeholder="Search order #, customer, phone, address, or rider..."
                   aria-label="Search deliveries"
                   className="w-full pl-9 pr-8 h-9 text-xs border border-[#788991] rounded-[10px] bg-white text-[#000000] placeholder:text-[#616f75] focus:outline-none focus:ring-2 focus:ring-[#2941e0]"
@@ -938,7 +951,10 @@ export function DeliveriesModal({
                   <button
                     type="button"
                     aria-label="Clear search"
-                    onClick={() => setSearch('')}
+                    onClick={() => {
+                      setSearch('');
+                      setCompletedLimit(COMPLETED_PAGE_SIZE);
+                    }}
                     className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded flex items-center justify-center text-[#526066] hover:bg-[#eff6ff]"
                   >
                     <X className="w-3.5 h-3.5" aria-hidden />
@@ -951,7 +967,10 @@ export function DeliveriesModal({
                     key={tf.id}
                     type="button"
                     aria-pressed={timeFilter === tf.id}
-                    onClick={() => setTimeFilter(tf.id)}
+                    onClick={() => {
+                      setTimeFilter(tf.id);
+                      setCompletedLimit(COMPLETED_PAGE_SIZE);
+                    }}
                     className={`px-2.5 h-8 rounded-[6px] text-[11px] font-semibold transition ${
                       timeFilter === tf.id ? 'bg-[#2941e0] text-white' : 'text-[#273238] hover:bg-white'
                     }`}
@@ -977,7 +996,10 @@ export function DeliveriesModal({
                     key={tab.id}
                     type="button"
                     aria-pressed={statusTab === tab.id}
-                    onClick={() => setStatusTab(tab.id)}
+                    onClick={() => {
+                      setStatusTab(tab.id);
+                      setCompletedLimit(COMPLETED_PAGE_SIZE);
+                    }}
                     className={`px-3 h-8 rounded-[88px] border text-xs font-semibold tabular-nums transition ${
                       statusTab === tab.id
                         ? 'bg-[#2941e0] border-[#2941e0] text-white'
@@ -994,6 +1016,8 @@ export function DeliveriesModal({
           <div className="space-y-5">
             {visibleColumns.map(({ status, label }) => {
               const rows = filteredRows.filter((r) => r.delivery.status === status);
+              const visibleRows = status === 'COMPLETED' ? rows.slice(0, completedLimit) : rows;
+              const hiddenCount = rows.length - visibleRows.length;
               return (
                 <section key={status}>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[#273238] mb-2">
@@ -1002,7 +1026,33 @@ export function DeliveriesModal({
                   {rows.length === 0 ? (
                     <p className="text-[#616f75] text-xs text-center py-4">No {label.toLowerCase()} deliveries.</p>
                   ) : (
-                    <div className="space-y-2.5">{rows.map(renderDeliveryCard)}</div>
+                    <div className="space-y-2.5">
+                      {visibleRows.map(renderDeliveryCard)}
+                      {status === 'COMPLETED' && hiddenCount > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#e0edff] text-xs">
+                          <span className="text-[#526066] tabular-nums">
+                            Showing <strong className="text-[#000000]">{visibleRows.length}</strong> of{' '}
+                            <strong className="text-[#000000]">{rows.length}</strong> completed deliveries
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setCompletedLimit((limit) => limit + COMPLETED_PAGE_SIZE)}
+                              className="px-3 h-8 rounded-[8px] border border-[#2941e0] bg-[#eff6ff] hover:bg-[#dbeafe] text-[#2941e0] font-semibold transition"
+                            >
+                              Load {Math.min(COMPLETED_PAGE_SIZE, hiddenCount)} more
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCompletedLimit(rows.length)}
+                              className="px-3 h-8 rounded-[8px] border border-[#788991] bg-white hover:bg-[#eff6ff] text-[#273238] font-semibold transition"
+                            >
+                              Show all ({rows.length})
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </section>
               );

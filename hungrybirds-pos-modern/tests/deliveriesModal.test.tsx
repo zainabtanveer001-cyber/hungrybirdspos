@@ -217,9 +217,9 @@ describe('DeliveriesModal card display', () => {
       <DeliveriesModal username="owner" role="OWNER" nowMsOverride={nowMs} onClose={() => {}} notify={() => {}} />,
     ).replace(/\u00a0/g, ' ');
 
-    expect(ownerHtml).toContain('COD Pending');
-    expect(ownerHtml).toContain('Delivery Sales');
-    expect(ownerHtml).toContain('Rs 5,950');
+    expect(ownerHtml).not.toContain('COD Pending');
+    expect(ownerHtml).not.toContain('Delivery Sales');
+    expect(ownerHtml).not.toContain('Rs 5,950');
     expect(ownerHtml).toContain('aria-label="Search deliveries"');
     expect(ownerHtml).toContain('Current Shift');
     expect(ownerHtml).toContain('Today');
@@ -247,8 +247,36 @@ describe('DeliveriesModal card display', () => {
       <DeliveriesModal username="cashier1" role="CASHIER" nowMsOverride={nowMs} onClose={() => {}} notify={() => {}} />,
     ).replace(/\u00a0/g, ' ');
 
+    expect(cashierHtml).not.toContain('COD Pending');
     expect(cashierHtml).not.toContain('Delivery Sales');
     expect(cashierHtml).not.toContain('>Delete<');
     expect(cashierHtml).not.toContain('Delete</button>');
+  });
+
+  it('paginates completed deliveries to 20 initially with Load more and Show all controls', () => {
+    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+    fixtures.deliveries = Array.from({ length: 25 }, (_, i) => ({
+      id: i + 1,
+      saleId: 500 + i,
+      orderTotal: 1000,
+      customerName: `Cust_${i + 1}`,
+      customerPhone: `0300111${String(i).padStart(4, '0')}`,
+      customerAddress: `Street ${i + 1}`,
+      deliveryCharge: 50,
+      status: 'COMPLETED' as const,
+      createdAt: `2026-12-22T08:${String(i).padStart(2, '0')}:00.000Z`,
+      completedAt: `2026-12-22T08:${String(i + 20).padStart(2, '0')}:00.000Z`,
+    }));
+
+    const html = renderToStaticMarkup(
+      <DeliveriesModal username="owner" role="OWNER" nowMsOverride={nowMs} onClose={() => {}} notify={() => {}} />,
+    ).replace(/\u00a0/g, ' ');
+
+    expect(html).toContain('Showing <strong class="text-[#000000]">20</strong> of <strong class="text-[#000000]">25</strong> completed deliveries');
+    expect(html).toContain('Load 5 more');
+    expect(html).toContain('Show all (25)');
+    expect(html).toContain('Cust_25');
+    expect(html).toContain('Cust_6');
+    expect(html).not.toContain('Cust_5');
   });
 });
