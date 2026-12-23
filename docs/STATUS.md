@@ -1,8 +1,8 @@
 # Project Status — Hungry Birds POS
 
-- **Current Phase:** Phase 3 Complete — Slice 64 (Detailed Delivery Management Cards, COD Tracking, Live Timers, Quick Actions & Filters)
+- **Current Phase:** Phase 3 Complete — Slice 65 (Hide COD Pending & Delivery Sales KPI Tiles + Deliveries Performance Optimization)
 - **Active Branch:** `main`
-- **Last Updated:** 2026-12-22
+- **Last Updated:** 2026-12-24
 
 ## 1. What Was Done
 - **Cloned & Installed:** Cloned `zainabtanveer001-cyber/hungrybirdspos` into `C:\Users\Admin\.gemini\antigravity\scratch\hungrybirdspos` and installed dependencies for both root and `hungrybirds-pos-modern/` (`0` npm audit vulnerabilities in `hungrybirds-pos-modern`).
@@ -238,10 +238,14 @@
   - **Model & Pure Helpers (`src/lib/db/types.ts`, `src/lib/deliveries.ts`):** Added optional synced `deliveryNote`, `codCollected`, `codCollectedAt`, and `codCollectedBy` fields on `Delivery`; added `DELIVERY_ETA_PRESETS`, `PENDING_DELAY_MINUTES`, `OVERDUE_DELAY_MINUTES`, `canDeleteDelivery()` (`OWNER` only), `parseEtaMinutes()`, `resolveDeliveryPaymentInfo()` (Cash/Card/Online/Split, net COD minus cash refunds, Prepaid badge), `computeDeliveryTiming()` (live elapsed mins, Amber `>20m`, Red `>45m` or ETA exceeded, timeline timestamps), `buildDeliveryItemPreview()` (top-3 preview + full items list), `buildGoogleMapsSearchUrl()`, `buildTelHref()`, `extractRecentRiders()`, `enrichDeliveries()`, `filterDeliveries()`, `summarizeDeliveries()`, `updateDeliveryDetails()` (edits Rider/ETA/Address/Note and syncs active website orders), `toggleDeliveryCodCollected()`, `cancelDelivery()` audit logging, and `deleteCompletedDelivery()` (`OWNER` only, orders & customers preserved).
   - **Rich Delivery UI (`src/components/DeliveriesModal.tsx`, `src/App.tsx`):** Passed `role` from `App.tsx`, added top KPI summary strip (`Pending`, `Active` + delayed count, `Delivered`, `COD Pending`, and Owner/Manager-only `Delivery Sales` + fees), search bar, `All` / `Current Shift` / `Today` filter pills, `All` / `Pending` / `Active` / `Completed` tabs, payment/COD & live timer/overdue pills, expandable `Details` drawer (full itemized breakdown, deals, modifiers, notes, subtotal/discount/charges/payment/COD metadata), quick actions (`Call`, `Share PNG` via `InvoiceShareModal`, `Reprint`, `Copy Address`, `Maps`, `Details`, `Mark Cash Collected`), rider autocomplete + quick ETA chips (`15m`/`25m`/`35m`/`45m`) + delivery note on dispatch, inline Active delivery `Edit`, and inline 2-step confirmation for `Cancel` and `OWNER`-only `Delete`.
   - Added 5 regression tests across `tests/deliveries.test.ts` (12 total) and `tests/deliveriesModal.test.tsx` (2 total).
+- **Slice 65 — Hide COD Pending & Delivery Sales KPI Tiles + Deliveries Performance Optimization:**
+  - **O(D + S + O) Indexed Delivery Enrichment (`src/lib/deliveries.ts`):** Cached a module-level `Intl.DateTimeFormat` (`TIME_FORMATTER`), replaced per-delivery linear scans in `enrichDeliveries()` with single-pass `Map` indices (`saleByCloudOrder`, `saleByIdAndStamp`, `deliverySaleById`, `saleById`, `deliverySalesByLocalId`, `onlineByCloudId`, `onlineByLocalId`, `onlineBySaleId`), precomputed `searchText` & `phoneDigits` for instant search filtering, and added `refreshDeliveryTimings()` to update timers only on open (`PENDING`/`ACTIVE`) rows while preserving `COMPLETED` row references.
+  - **Lean KPI Strip, Indexed Sales Query & Completed Pagination (`src/components/DeliveriesModal.tsx`):** Removed top `COD Pending` and `Delivery Sales` KPI tiles (clean 3-column `Pending` / `Active` / `Delivered` strip while keeping per-card payment/COD details & actions intact), queried only `DELIVERY` sales via IndexedDB index (`db.sales.where('orderType').equals('DELIVERY').toArray()`), memoized enrichment/filter/summary pipelines cleanly, ran the 30s live timer only when open deliveries exist, and paginated the `Completed` section at `20` items with `Load N more` and `Show all (N)` controls.
+  - Added 2 regression tests across `tests/deliveries.test.ts` (13 total, verifying exact index parity + `300×1,000` enrichment + `COMPLETED` ref preservation) and `tests/deliveriesModal.test.tsx` (3 total, verifying hidden KPI tiles and 20-item completed pagination).
 
 ## 2. Verification Results
-- `cd hungrybirds-pos-modern && npm test` → **63 passed (63)** test files, **340 passed (340)** tests (`26.53s`).
-- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `4.43s`).
+- `cd hungrybirds-pos-modern && npm test` → **63 passed (63)** test files, **342 passed (342)** tests (`39.10s`).
+- `cd hungrybirds-pos-modern && npm run build` → **EXIT 0** (`tsc -b && vite build`, built in `27.00s`).
 - `cd hungrybirds-pos-modern && npm run lint` → **EXIT 0** (`0 errors`, `14` pre-existing warnings on `174` files).
 - `cd hungrybirdswebsite && npm test` → **51 passed (51)** tests (`0 failed`, `3923.51ms`, prior check).
 - `cd hungrybirds-pos-modern && npm audit` → **0 vulnerabilities** (prior check).
